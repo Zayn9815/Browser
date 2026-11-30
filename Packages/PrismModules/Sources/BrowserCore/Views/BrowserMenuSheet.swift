@@ -35,25 +35,25 @@ public struct BrowserMenuSheet: View {
     }
 
     private var hasLoadedPage: Bool {
-        store.activeTab.currentURL != nil
+        let trimmed = store.activeTab.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.lowercased().hasPrefix("about:blank") else {
+            return false
+        }
+        return store.activeTab.currentURL != nil
     }
 
     public var body: some View {
         let tokens = themeEngine.tokens
-        ZStack {
-            PrismThemeBackdropView()
-
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    headerRow(tokens: tokens)
-                    quickGridCard(tokens: tokens)
-                    pageToolsSection(tokens: tokens)
-                    moreOptionsSection(tokens: tokens)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 28)
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                headerRow(tokens: tokens)
+                quickGridCard(tokens: tokens)
+                pageToolsSection(tokens: tokens)
+                moreOptionsSection(tokens: tokens)
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 28)
         }
         .prismThemedSheetChrome()
         .presentationDetents([.large, .medium])
@@ -85,22 +85,9 @@ public struct BrowserMenuSheet: View {
                         .overlay(
                             Capsule()
                                 .strokeBorder(
-                                    LinearGradient(
-                                        colors: [
-                                            tokens.glowAccent.opacity(0.95),
-                                            tokens.accent.opacity(0.75),
-                                            tokens.glowAccent.opacity(0.85),
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    lineWidth: 1.35
+                                    tokens.glowAccent.opacity(tokens.isLight ? 0.65 : 0.85),
+                                    lineWidth: 1.2
                                 )
-                        )
-                        .shadow(
-                            color: tokens.glowAccent.opacity(tokens.isLight ? 0.25 : 0.48),
-                            radius: 10,
-                            y: 2
                         )
                 }
                 .buttonStyle(.plain)
@@ -112,7 +99,8 @@ public struct BrowserMenuSheet: View {
     // MARK: - 4x2 Quick Grid Card
 
     private func quickGridCard(tokens: PrismThemeTokens) -> some View {
-        LazyVGrid(columns: navGridColumns, spacing: 16) {
+        let cardShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        return LazyVGrid(columns: navGridColumns, spacing: 14) {
             navTile(
                 title: "Downloads",
                 icon: "arrow.down.circle.fill",
@@ -185,10 +173,10 @@ public struct BrowserMenuSheet: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 18)
-        .prismGlassCard(cornerRadius: 24)
+        .padding(.vertical, 16)
+        .background(cardShape.fill(tokens.cardSurface))
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            cardShape
                 .strokeBorder(tokens.cardRimGlow, lineWidth: 1)
                 .allowsHitTesting(false)
         )
@@ -206,66 +194,42 @@ public struct BrowserMenuSheet: View {
         let iconTint = tintOverride ?? tokens.accent
         let tileGlow = glowOverride ?? tokens.glowAccent
         let tileShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
 
         return Button(action: action) {
-            VStack(spacing: 7) {
-                ZStack(alignment: .topTrailing) {
-                    ZStack {
-                        tileShape
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        tokens.elevatedSurface.opacity(tokens.isLight ? 0.92 : 0.88),
-                                        tokens.cardSurface.opacity(tokens.isLight ? 0.82 : 0.72),
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
+            VStack(spacing: 6) {
+                ZStack {
+                    tileShape
+                        .fill(tokens.elevatedSurface.opacity(tokens.isLight ? 0.90 : 0.82))
+                        .overlay(
+                            tileShape
+                                .strokeBorder(
+                                    tileGlow.opacity(tokens.isLight ? 0.24 : 0.34),
+                                    lineWidth: 1
                                 )
-                            )
-                            .overlay(
-                                tileShape
-                                    .strokeBorder(
-                                        LinearGradient(
-                                            colors: [
-                                                tokens.glassStroke.opacity(0.85),
-                                                tileGlow.opacity(tokens.isLight ? 0.25 : 0.36),
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        ),
-                                        lineWidth: 1
-                                    )
-                            )
-                            .shadow(
-                                color: tileGlow.opacity(tokens.isLight ? 0.14 : 0.26),
-                                radius: 8,
-                                y: 3
-                            )
+                        )
 
-                        Image(systemName: icon)
-                            .font(.system(size: 24, weight: .semibold))
-                            .foregroundStyle(iconTint)
-                            .shadow(
-                                color: tileGlow.opacity(tokens.isLight ? 0.15 : 0.35),
-                                radius: 6
-                            )
-                    }
-                    .frame(width: 56, height: 56)
-
+                    Image(systemName: icon)
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(iconTint)
+                }
+                .frame(width: 56, height: 56)
+                .overlay(alignment: .topTrailing) {
                     if badgeCount > 0 {
-                        Text("\(badgeCount)")
-                            .font(.caption2.weight(.bold).monospacedDigit())
+                        Text(badgeLabel)
+                            .font(.system(size: 11, weight: .bold).monospacedDigit())
                             .foregroundStyle(tokens.accentText)
+                            .padding(.horizontal, badgeCount > 9 ? 5 : 4)
                             .frame(minWidth: 20, minHeight: 20)
-                            .padding(.horizontal, badgeCount > 9 ? 5 : 0)
                             .background(tokens.accent, in: Capsule())
-                            .shadow(
-                                color: tokens.glowAccent.opacity(tokens.isLight ? 0.25 : 0.55),
-                                radius: 6
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(tokens.cardSurface, lineWidth: 1.5)
                             )
                             .offset(x: 6, y: -6)
                     }
                 }
+                .padding(.top, 4)
 
                 Text(title)
                     .font(.caption.weight(.medium))
@@ -282,7 +246,8 @@ public struct BrowserMenuSheet: View {
     // MARK: - Page Tools Section
 
     private func pageToolsSection(tokens: PrismThemeTokens) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let cardShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        return VStack(alignment: .leading, spacing: 10) {
             sectionHeader(title: "Page Tools", tokens: tokens)
 
             VStack(spacing: 0) {
@@ -375,26 +340,27 @@ public struct BrowserMenuSheet: View {
                     subtitle: "Return to homepage",
                     tokens: tokens
                 ) {
-                    dismiss()
                     store.navigateToHomepage()
+                    dismiss()
                 }
             }
             .padding(.vertical, 4)
-            .prismGlassCard(cornerRadius: 24, bottomGlow: true)
+            .background(cardShape.fill(tokens.cardSurface))
             .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                cardShape
                     .strokeBorder(tokens.cardRimGlow, lineWidth: 1)
                     .allowsHitTesting(false)
             )
         }
     }
 
-    // MARK: - More Options Glowing Pill & Expanded Card
+    // MARK: - More Options Pill & Expanded Card
 
     private func moreOptionsSection(tokens: PrismThemeTokens) -> some View {
-        VStack(spacing: 12) {
+        let cardShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        return VStack(spacing: 12) {
             Button {
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                withAnimation(.snappy(duration: 0.28)) {
                     showMoreOptions.toggle()
                 }
             } label: {
@@ -403,10 +369,6 @@ public struct BrowserMenuSheet: View {
                         Image(systemName: "sparkles")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(tokens.accent)
-                            .shadow(
-                                color: tokens.glowAccent.opacity(tokens.isLight ? 0.20 : 0.50),
-                                radius: 6
-                            )
                         Text("More Options")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(tokens.primaryText)
@@ -428,22 +390,9 @@ public struct BrowserMenuSheet: View {
                 .overlay(
                     Capsule()
                         .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    tokens.glowAccent.opacity(0.90),
-                                    tokens.accent.opacity(0.65),
-                                    tokens.glowAccent.opacity(0.85),
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            ),
-                            lineWidth: 1.35
+                            tokens.glowAccent.opacity(tokens.isLight ? 0.65 : 0.82),
+                            lineWidth: 1.2
                         )
-                )
-                .shadow(
-                    color: tokens.glowAccent.opacity(tokens.isLight ? 0.20 : 0.40),
-                    radius: 12,
-                    y: 2
                 )
             }
             .buttonStyle(.plain)
@@ -476,7 +425,7 @@ public struct BrowserMenuSheet: View {
 
                     rowDivider(tokens: tokens)
 
-                    if let url = store.activeTab.currentURL {
+                    if hasLoadedPage, let url = store.activeTab.currentURL {
                         ShareLink(item: url) {
                             pageToolRowContent(
                                 icon: "square.and.arrow.up",
@@ -550,9 +499,9 @@ public struct BrowserMenuSheet: View {
                     }
                 }
                 .padding(.vertical, 4)
-                .prismGlassCard(cornerRadius: 24)
+                .background(cardShape.fill(tokens.cardSurface))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    cardShape
                         .strokeBorder(tokens.cardRimGlow, lineWidth: 1)
                         .allowsHitTesting(false)
                 )
@@ -568,10 +517,6 @@ public struct BrowserMenuSheet: View {
             RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                 .fill(tokens.accent)
                 .frame(width: 3, height: 18)
-                .shadow(
-                    color: tokens.glowAccent.opacity(tokens.isLight ? 0.25 : 0.65),
-                    radius: 5
-                )
 
             Text(title)
                 .font(.title3.weight(.bold))
@@ -616,10 +561,6 @@ public struct BrowserMenuSheet: View {
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(tokens.accent)
                 .frame(width: 28, alignment: .center)
-                .shadow(
-                    color: tokens.glowAccent.opacity(isDisabled ? 0 : (tokens.isLight ? 0.12 : 0.32)),
-                    radius: 5
-                )
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)

@@ -54,13 +54,22 @@ public struct BrowserTabState: Identifiable, Sendable, Equatable, Codable {
         self.interactionStateFilename = interactionStateFilename
     }
 
+    public var isStartPage: Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed.lowercased().hasPrefix("about:blank")
+    }
+
     public var currentURL: URL? {
-        URL(string: urlString)
+        guard !isStartPage else { return nil }
+        return URL(string: urlString)
     }
 
     public var displayHost: String {
+        if isStartPage {
+            return isIncognito ? "Private Tab" : "Start Page"
+        }
         guard let host = currentURL?.host, !host.isEmpty else {
-            return isIncognito ? "Private Tab" : "Search or enter URL"
+            return isIncognito ? "Private Tab" : "Start Page"
         }
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }

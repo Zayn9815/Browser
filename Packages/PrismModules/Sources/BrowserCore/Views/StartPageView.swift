@@ -20,11 +20,19 @@ public struct StartPageView: View {
     @State private var showResetShortcutsConfirm = false
     @State private var dropTargetShortcutID: UUID?
 
+    private static let cachedBundledRuleCount: Int? = AdBlockManifestLoader.loadBundledManifest()?.totalRuleCount
+    private static let cachedFallbackRuleSummary: String = AdBlockManifestLoader.summary()
+
     private let shortcutColumns = [
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12),
+    ]
+
+    private let twoColumns = [
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10),
     ]
 
     public init(
@@ -50,10 +58,10 @@ public struct StartPageView: View {
         if activeCount > 0 {
             return "\(activeCount) offline rules."
         }
-        if let bundledCount = AdBlockManifestLoader.loadBundledManifest()?.totalRuleCount, bundledCount > 0 {
+        if let bundledCount = Self.cachedBundledRuleCount, bundledCount > 0 {
             return "\(bundledCount) offline rules."
         }
-        return AdBlockManifestLoader.summary()
+        return Self.cachedFallbackRuleSummary
     }
 
     private var privacyRingProgress: Double {
@@ -72,6 +80,8 @@ public struct StartPageView: View {
     public var body: some View {
         let tokens = themeEngine.tokens
         ZStack {
+            // BrowserShellView uses a lightweight solid canvas while live WKWebViews are active,
+            // so StartPageView owns the single GPU-cached atmospheric silk-wave backdrop.
             PrismAtmosphericWallpaperView(themeEngine: themeEngine)
 
             ScrollView {
@@ -100,7 +110,7 @@ public struct StartPageView: View {
         }
     }
 
-    // MARK: - Top Brand Header & Glowing Sign In Pill
+    // MARK: - Top Brand Header & Sign In Pill
 
     private func headerSection(tokens: PrismThemeTokens) -> some View {
         let isIncognito = store.activeTab.isIncognito
@@ -119,7 +129,6 @@ public struct StartPageView: View {
                         Circle()
                             .strokeBorder(tokens.incognitoAccent.opacity(0.65), lineWidth: 1.2)
                     )
-                    .shadow(color: tokens.incognitoAccent.opacity(0.45), radius: 8)
                 } else {
                     PrismLogoEmblemView(size: 40)
                 }
@@ -196,14 +205,9 @@ public struct StartPageView: View {
                     .overlay(
                         Capsule()
                             .strokeBorder(
-                                tokens.glowAccent.opacity(tokens.isLight ? 0.65 : 0.88),
-                                lineWidth: 1.3
+                                tokens.glowAccent.opacity(tokens.isLight ? 0.60 : 0.80),
+                                lineWidth: 1.2
                             )
-                    )
-                    .shadow(
-                        color: tokens.glowAccent.opacity(tokens.isLight ? 0.16 : 0.40),
-                        radius: 10,
-                        y: 2
                     )
                     .contentShape(Capsule())
                 }
@@ -222,7 +226,6 @@ public struct StartPageView: View {
                     Image(systemName: "star.fill")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(tokens.warning)
-                        .shadow(color: tokens.warning.opacity(tokens.isLight ? 0.20 : 0.45), radius: 5)
 
                     Text("Favorites")
                         .font(.headline.weight(.bold))
@@ -339,11 +342,6 @@ public struct StartPageView: View {
                                 lineWidth: isDropTargeted ? 2 : 1
                             )
                     )
-                    .shadow(
-                        color: Color.black.opacity(tokens.isLight ? 0.08 : 0.35),
-                        radius: 6,
-                        y: 3
-                    )
 
                     Text(shortcut.title)
                         .font(.caption2.weight(.semibold))
@@ -456,7 +454,6 @@ public struct StartPageView: View {
                         : (store.globalAdBlockEnabled ? "shield.lefthalf.filled" : "shield.slash"))
                         .font(.headline.weight(.bold))
                         .foregroundStyle(shieldColor)
-                        .shadow(color: ringGlowColor.opacity(tokens.isLight ? 0.22 : 0.55), radius: 5)
 
                     Text("Privacy Report")
                         .font(.headline.weight(.bold))
@@ -469,7 +466,7 @@ public struct StartPageView: View {
                         .foregroundStyle(tokens.secondaryText)
                 }
 
-                // Content row: Circular glowing ring + count | hairline | Shield status & rule count
+                // Content row: Circular ring + count | hairline | Shield status & rule count
                 HStack(alignment: .center, spacing: 12) {
                     HStack(spacing: 11) {
                         ZStack {
@@ -486,19 +483,14 @@ public struct StartPageView: View {
                                     style: StrokeStyle(lineWidth: 5.5, lineCap: .round)
                                 )
                                 .rotationEffect(.degrees(-90))
-                                .shadow(
-                                    color: ringGlowColor.opacity(tokens.isLight ? 0.25 : 0.72),
-                                    radius: 7
-                                )
 
                             Circle()
-                                .fill(shieldColor.opacity(tokens.isLight ? 0.10 : 0.12))
+                                .fill(shieldColor.opacity(tokens.isLight ? 0.10 : 0.14))
                                 .padding(7)
 
                             Image(systemName: isIncognito ? "lock.shield.fill" : "checkmark.shield.fill")
                                 .font(.title3.weight(.bold))
                                 .foregroundStyle(shieldColor)
-                                .shadow(color: ringGlowColor.opacity(0.45), radius: 5)
                         }
                         .frame(width: 62, height: 62)
 
@@ -581,7 +573,7 @@ public struct StartPageView: View {
         .accessibilityHint("Opens Shield and Site Controls")
     }
 
-    // MARK: - Quick Actions (2x2 Rim-Lit Glass Pills)
+    // MARK: - Quick Actions (2x2 Lightweight Rim-Lit Pills)
 
     private func quickActionsSection(tokens: PrismThemeTokens) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -589,7 +581,6 @@ public struct StartPageView: View {
                 Image(systemName: "bolt.fill")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(tokens.warning)
-                    .shadow(color: tokens.warning.opacity(tokens.isLight ? 0.20 : 0.45), radius: 5)
 
                 Text("Quick Actions")
                     .font(.headline.weight(.bold))
@@ -597,10 +588,7 @@ public struct StartPageView: View {
             }
             .padding(.horizontal, 2)
 
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                spacing: 10
-            ) {
+            LazyVGrid(columns: twoColumns, spacing: 10) {
                 quickActionTile(title: "Downloads", icon: "arrow.down.to.line", tokens: tokens, action: onOpenDownloads)
                 quickActionTile(title: "Vault", icon: "lock.fill", tokens: tokens, action: onOpenVault)
                 quickActionTile(title: "Library", icon: "books.vertical.fill", tokens: tokens) {
@@ -619,12 +607,12 @@ public struct StartPageView: View {
         tokens: PrismThemeTokens,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(tokens.accent)
-                    .shadow(color: tokens.glowAccent.opacity(tokens.isLight ? 0.15 : 0.45), radius: 5)
                     .frame(width: 24)
 
                 Text(title)
@@ -640,8 +628,9 @@ public struct StartPageView: View {
             }
             .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, minHeight: 54)
-            .prismGlassCard(cornerRadius: 20)
-            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(shape.fill(tokens.cardSurface))
+            .overlay(shape.strokeBorder(tokens.cardRimGlow, lineWidth: 1))
+            .contentShape(shape)
         }
         .buttonStyle(.borderless)
     }
@@ -649,7 +638,8 @@ public struct StartPageView: View {
     // MARK: - Bookmarks
 
     private func bookmarksSection(tokens: PrismThemeTokens) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Bookmarks")
                     .font(.headline.weight(.bold))
@@ -664,7 +654,7 @@ public struct StartPageView: View {
             }
             .padding(.horizontal, 2)
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: twoColumns, spacing: 10) {
                 ForEach(bookmarks.prefix(6)) { bookmark in
                     Button {
                         if let url = URL(string: bookmark.urlString) {
@@ -683,7 +673,9 @@ public struct StartPageView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .prismGlassCard(cornerRadius: 18)
+                        .background(shape.fill(tokens.cardSurface))
+                        .overlay(shape.strokeBorder(tokens.cardRimGlow, lineWidth: 1))
+                        .contentShape(shape)
                     }
                     .buttonStyle(.borderless)
                 }

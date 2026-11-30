@@ -68,6 +68,11 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
         store.activeTab.isIncognito && !store.authService.isPrivateUnlocked
     }
 
+    private var isActiveTabStartPage: Bool {
+        let trimmed = store.activeTab.urlString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.isEmpty || trimmed.hasPrefix("about:blank")
+    }
+
     public var body: some View {
         let tokens = themeEngine.tokens
         browserViewport(tokens: tokens)
@@ -79,6 +84,13 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
             }
             .onChange(of: selectedTab) { _, newTab in
                 syncSelectedTabToSheet(newTab)
+            }
+            .onChange(of: isActiveTabStartPage) { _, onStartPage in
+                if onStartPage && store.isChromeMinimized {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        store.isChromeMinimized = false
+                    }
+                }
             }
             .onChange(of: store.activeSheet?.id) { _, _ in
                 if let sheet = store.activeSheet {
@@ -331,8 +343,11 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
     }
 
     private func browserViewport(tokens: PrismThemeTokens) -> some View {
-        ZStack {
-            PrismThemeBackdropView()
+        let onStartPage = isActiveTabStartPage
+        return ZStack {
+            // Lightweight base canvas; StartPageView and VaultLockOverlayView render their own atmospheric backdrop
+            tokens.canvasBackground
+                .ignoresSafeArea()
 
             // Primary content canvas: Private Lock, Start Page, or WebView
             if isPrivateTabLocked {
@@ -356,7 +371,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                     .buttonStyle(.borderless)
                     .padding(.bottom, 28)
                 }
-            } else if store.activeTab.urlString.isEmpty {
+            } else if onStartPage {
                 StartPageView(
                     store: store,
                     bookmarks: bookmarks,
@@ -375,10 +390,9 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                             if store.isChromeMinimized { store.isChromeMinimized = false }
                             return
                         }
-                        if !store.isOmniboxExpanded {
-                            withAnimation(.snappy(duration: 0.22)) {
-                                store.isChromeMinimized = scrollingDown
-                            }
+                        guard !store.isOmniboxExpanded, store.isChromeMinimized != scrollingDown else { return }
+                        withAnimation(.snappy(duration: 0.2)) {
+                            store.isChromeMinimized = scrollingDown
                         }
                     }
                 )
@@ -391,9 +405,9 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        withAnimation(.snappy(duration: 0.22)) {
+                        withAnimation(.snappy(duration: 0.2)) {
                             store.isOmniboxExpanded = false
-                            store.omniboxText = store.activeTab.urlString
+                            store.omniboxText = onStartPage ? "" : store.activeTab.urlString
                         }
                     }
                     .transition(.opacity)
@@ -416,7 +430,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
     private func topChrome(tokens: PrismThemeTokens) -> some View {
         VStack(spacing: 8) {
             if isTopBarMode {
-                if !store.isChromeMinimized || store.isOmniboxExpanded || store.activeTab.urlString.isEmpty {
+                if !store.isChromeMinimized || store.isOmniboxExpanded || isActiveTabStartPage {
                     FloatingOmniboxBar(
                         store: store,
                         isTopMode: true,
@@ -471,7 +485,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
 
             // Bottom Omnibox + 5-Button Navigation Dock comfortably above Home Indicator
             if !isTopBarMode {
-                if !store.isChromeMinimized || store.isOmniboxExpanded || store.activeTab.urlString.isEmpty {
+                if !store.isChromeMinimized || store.isOmniboxExpanded || isActiveTabStartPage {
                     FloatingOmniboxBar(
                         store: store,
                         isTopMode: false,
@@ -644,7 +658,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
 
     private func collapsedRevealPill(tokens: PrismThemeTokens) -> some View {
         Button {
-            withAnimation(.snappy) {
+            withAnimation(.snappy(duration: 0.2)) {
                 store.isChromeMinimized = false
             }
         } label: {

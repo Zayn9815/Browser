@@ -11,12 +11,14 @@ public final class PrismThemeEngine {
 
     public var selectedTheme: PrismThemeID {
         didSet {
+            guard selectedTheme != oldValue else { return }
             UserDefaults.standard.set(selectedTheme.rawValue, forKey: Self.themeKey)
         }
     }
 
     public var selectedWallpaper: PrismWallpaperOption {
         didSet {
+            guard selectedWallpaper != oldValue else { return }
             UserDefaults.standard.set(selectedWallpaper.rawValue, forKey: Self.wallpaperKey)
         }
     }
@@ -67,7 +69,10 @@ public final class PrismThemeEngine {
         self.powerStateTask = Task { @MainActor [weak self] in
             for await _ in NotificationCenter.default.notifications(named: .NSProcessInfoPowerStateDidChange) {
                 guard let self else { break }
-                self.isLowPowerModeEnabled = ProcessInfo.processInfo.isLowPowerModeEnabled
+                let newValue = ProcessInfo.processInfo.isLowPowerModeEnabled
+                if self.isLowPowerModeEnabled != newValue {
+                    self.isLowPowerModeEnabled = newValue
+                }
             }
         }
 
@@ -229,6 +234,7 @@ public struct PrismAtmosphericWallpaperView: View {
                     .ignoresSafeArea()
             }
         }
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder

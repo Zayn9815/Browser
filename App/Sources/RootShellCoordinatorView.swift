@@ -7,10 +7,11 @@ import SwiftUI
 import VaultManager
 
 public struct RootShellCoordinatorView: View {
-    @Bindable private var browserStore: BrowserStore
-    @Bindable private var downloadStore: ParallelDownloadStore
-    @Bindable private var audioCenter: BackgroundAudioCenter
+    private let browserStore: BrowserStore
+    private let downloadStore: ParallelDownloadStore
+    private let audioCenter: BackgroundAudioCenter
     @State private var selectedTab: PrismShellTab = .browser
+    @State private var didWireCoordinators = false
 
     private struct YTDLPPickerRequest: Identifiable {
         let id = UUID()
@@ -54,39 +55,31 @@ public struct RootShellCoordinatorView: View {
                 )
             },
             browserOverlayContent: {
-                if let detected = browserStore.mediaInterceptor.activeCandidate(for: browserStore.activeTabID) {
-                    FloatingMediaPillView(
-                        item: detected,
-                        onPlay: {
-                            activePlayerHandoff = FullscreenPlaybackHandoff(
-                                source: detected.asPlayableSource(),
-                                startTimeSeconds: 0,
-                                playbackRate: 1.0
-                            )
-                        },
-                        onDownload: {
-                            if let pageURL = browserStore.activeTab.currentURL,
-                               (downloadStore.defaultDownloaderMode == .ytdlpUniversal
-                                || (downloadStore.defaultDownloaderMode == .smartHybrid && YTDLPURLMatcher.shouldPreferYTDLP(for: pageURL))) {
-                                ytdlpPickerRequest = YTDLPPickerRequest(url: pageURL, sessionContext: detected.sessionContext)
-                            } else if detected.containerHint == .m3u8 {
-                                qualityPickerItem = detected
-                            } else {
-                                triggerMediaDownload(item: detected, selectedVariant: nil)
-                            }
-                        },
-                        onDismiss: {
-                            withAnimation(.snappy) {
-                                browserStore.mediaInterceptor.dismissCandidate(detected, for: browserStore.activeTabID)
-                            }
-                        }
-                    )
-                    .padding(.bottom, 6)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+                BrowserMediaOverlayHost(
+                    browserStore: browserStore,
+                    downloadStore: downloadStore,
+                    onPlay: { detected in
+                        activePlayerHandoff = FullscreenPlaybackHandoff(
+                            source: detected.asPlayableSource(),
+                            startTimeSeconds: 0,
+                            playbackRate: 1.0
+                        )
+                    },
+                    onOpenYTDLPPicker: { pageURL, sessionContext in
+                        ytdlpPickerRequest = YTDLPPickerRequest(url: pageURL, sessionContext: sessionContext)
+                    },
+                    onOpenQualityPicker: { detected in
+                        qualityPickerItem = detected
+                    },
+                    onTriggerDirectDownload: { detected in
+                        triggerMediaDownload(item: detected, selectedVariant: nil)
+                    }
+                )
             }
         )
         .onAppear {
+            guard !didWireCoordinators else { return }
+            didWireCoordinators = true
             browserStore.downloadCoordinator = downloadStore
             browserStore.mediaInterceptor.onFullscreenHandoff = { handoff in
                 activePlayerHandoff = handoff
@@ -135,11 +128,18 @@ public struct RootShellCoordinatorView: View {
                         sessionContext: selectedItem.sessionContext,
                         variants: selectedItem.variants
                     )
-                    activePlayerHandoff = FullscreenPlaybackHandoff(
+                    let handoff = FullscreenPlaybackHandoff(
                         source: playSource,
                         startTimeSeconds: 0,
                         playbackRate: 1.0
                     )
+                    // Dismiss the quality picker sheet before presenting fullScreenCover to avoid
+                    // simultaneous modal presentation conflicts in UIKit.
+                    qualityPickerItem = nil
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(280))
+                        activePlayerHandoff = handoff
+                    }
                 }
             )
         }
@@ -361,6 +361,46 @@ public struct RootShellCoordinatorView: View {
                     browserStore.showToast("Imported \(displayName) to Vault")
                 }
             }
+        }
+    }
+}
+
+/// Isolated subview so mediaInterceptor / activeTabID updates only re-render the floating pill
+/// rather than invalidating RootShellCoordinatorView or the full BrowserShellView hierarchy.
+private struct BrowserMediaOverlayHost: View {
+    let browserStore: BrowserStore
+    let downloadStore: ParallelDownloadStore
+    let onPlay: @MainActor (InterceptedMediaItem) -> Void
+    let onOpenYTDLPPicker: @MainActor (URL, BrowserSessionContext?) -> Void
+    let onOpenQualityPicker: @MainActor (InterceptedMediaItem) -> Void
+    let onTriggerDirectDownload: @MainActor (InterceptedMediaItem) -> Void
+
+    var body: some View {
+        if let detected = browserStore.mediaInterceptor.activeCandidate(for: browserStore.activeTabID) {
+            FloatingMediaPillView(
+                item: detected,
+                onPlay: {
+                    onPlay(detected)
+                },
+                onDownload: {
+                    if let pageURL = browserStore.activeTab.currentURL,
+                       (downloadStore.defaultDownloaderMode == .ytdlpUniversal
+                        || (downloadStore.defaultDownloaderMode == .smartHybrid && YTDLPURLMatcher.shouldPreferYTDLP(for: pageURL))) {
+                        onOpenYTDLPPicker(pageURL, detected.sessionContext)
+                    } else if detected.containerHint == .m3u8 {
+                        onOpenQualityPicker(detected)
+                    } else {
+                        onTriggerDirectDownload(detected)
+                    }
+                },
+                onDismiss: {
+                    withAnimation(.snappy) {
+                        browserStore.mediaInterceptor.dismissCandidate(detected, for: browserStore.activeTabID)
+                    }
+                }
+            )
+            .padding(.bottom, 6)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 }

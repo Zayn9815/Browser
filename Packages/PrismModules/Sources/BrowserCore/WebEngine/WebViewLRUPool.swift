@@ -62,6 +62,7 @@ public final class WebViewLRUPool {
     private var coordinators: [UUID: WebViewNavigationCoordinator] = [:]
     private var tabFlags: [UUID: TabRuntimeFlags] = [:]
     private var accessOrder: [UUID] = []
+    private var activeTabID: UUID?
 
     /// Ephemeral RAM-only caches for Incognito tabs (purged immediately on Private Vault lock)
     private var incognitoInteractionStates: [UUID: Data] = [:]
@@ -113,8 +114,11 @@ public final class WebViewLRUPool {
     public func setMaxLiveWebViews(_ limit: Int, activeTabID: UUID?) {
         let clamped = max(2, min(8, limit))
         maxLiveWebViews = clamped
+        if let activeTabID {
+            self.activeTabID = activeTabID
+        }
         while liveWebViews.count > clamped,
-              let victimID = accessOrder.first(where: { $0 != activeTabID }) {
+              let victimID = nextEvictableTabID(excluding: activeTabID ?? self.activeTabID) {
             evict(tabID: victimID, isIncognito: isTabIncognito(victimID))
         }
     }
@@ -132,13 +136,17 @@ public final class WebViewLRUPool {
         delegate: any WebViewNavigationEventDelegate,
         autoLoadInitialURL: Bool = true
     ) -> WKWebView {
+        activeTabID = tab.id
+
         if let existing = liveWebViews[tab.id] {
             touchLRU(tab.id)
             return existing
         }
 
-        // Enforce strict live WebView LRU cap before creating a new instance
-        while liveWebViews.count >= maxLiveWebViews, let victimID = accessOrder.first(where: { $0 != tab.id }) {
+        // Enforce strict live WebView LRU cap before creating a new instance,
+        // skipping any WebView that is currently active, focused, or presenting a modal (e.g. Passwords/AutoFill).
+        while liveWebViews.count >= maxLiveWebViews,
+              let victimID = nextEvictableTabID(excluding: tab.id) {
             evict(tabID: victimID, isIncognito: isTabIncognito(victimID))
         }
 
@@ -206,7 +214,9 @@ public final class WebViewLRUPool {
         // Restore serialized interactionState if hibernated previously, else load current URL when requested
         if let stateData = loadInteractionState(for: tab.id, isIncognito: tab.isIncognito) {
             webView.interactionState = stateData
-        } else if autoLoadInitialURL, let url = tab.currentURL {
+        } else if autoLoadInitialURL,
+                  let url = tab.currentURL,
+                  !url.absoluteString.lowercased().hasPrefix("about:blank") {
             webView.load(URLRequest(url: url))
         }
 
@@ -263,6 +273,10 @@ public final class WebViewLRUPool {
 
     /// Hibernates a tab synchronously (persisting `interactionState`) and tears down its `WKWebView` cleanly.
     public func evict(tabID: UUID, isIncognito: Bool, skipSnapshot: Bool = false) {
+        guard let candidate = liveWebViews[tabID] else { return }
+        if isProtectedFromEviction(candidate) {
+            return
+        }
         guard let webView = liveWebViews.removeValue(forKey: tabID) else { return }
         coordinators.removeValue(forKey: tabID)?.cancelPendingDialogs()
         tabFlags.removeValue(forKey: tabID)
@@ -272,8 +286,8 @@ public final class WebViewLRUPool {
             saveInteractionState(stateData, for: tabID, isIncognito: isIncognito)
         }
 
-        // Capture best-effort snapshot before tearing down unless skipped under memory pressure
-        if !skipSnapshot, webView.bounds.width > 10, webView.bounds.height > 10 {
+        // Capture best-effort snapshot only when attached to a live window to avoid UIKit off-window hierarchy warnings
+        if !skipSnapshot, webView.window != nil, webView.bounds.width > 10, webView.bounds.height > 10 {
             let renderer = UIGraphicsImageRenderer(size: CGSize(width: 360, height: 640))
             let img = renderer.image { _ in
                 webView.drawHierarchy(in: CGRect(x: 0, y: 0, width: 360, height: 640), afterScreenUpdates: false)
@@ -285,6 +299,9 @@ public final class WebViewLRUPool {
     }
 
     public func closeTab(tabID: UUID, isIncognito: Bool) {
+        if activeTabID == tabID {
+            activeTabID = nil
+        }
         coordinators.removeValue(forKey: tabID)?.cancelPendingDialogs()
         tabFlags.removeValue(forKey: tabID)
         if let webView = liveWebViews.removeValue(forKey: tabID) {
@@ -308,6 +325,9 @@ public final class WebViewLRUPool {
 
     public func purgeIncognitoCaches(incognitoTabIDs: [UUID]) {
         for id in incognitoTabIDs {
+            if activeTabID == id {
+                activeTabID = nil
+            }
             coordinators.removeValue(forKey: id)?.cancelPendingDialogs()
             tabFlags.removeValue(forKey: id)
             if let webView = liveWebViews.removeValue(forKey: id) {
@@ -424,10 +444,14 @@ public final class WebViewLRUPool {
     }
 
     public func applyTopContentInset(_ topInset: CGFloat) {
-        currentTopContentInset = max(0, topInset)
+        let clamped = max(0, topInset)
+        guard abs(currentTopContentInset - clamped) >= 0.5 else { return }
+        currentTopContentInset = clamped
         for webView in liveWebViews.values {
-            webView.scrollView.contentInset.top = currentTopContentInset
-            webView.scrollView.verticalScrollIndicatorInsets.top = currentTopContentInset
+            if abs(webView.scrollView.contentInset.top - currentTopContentInset) >= 0.5 {
+                webView.scrollView.contentInset.top = currentTopContentInset
+                webView.scrollView.verticalScrollIndicatorInsets.top = currentTopContentInset
+            }
         }
     }
 
@@ -475,6 +499,49 @@ public final class WebViewLRUPool {
     }
 
     // MARK: - Private Setup & Teardown
+
+    private func nextEvictableTabID(excluding protectedID: UUID?) -> UUID? {
+        accessOrder.first { id in
+            guard id != protectedID, id != activeTabID else { return false }
+            if let webView = liveWebViews[id], isProtectedFromEviction(webView) {
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Protects any `WKWebView` that currently owns keyboard focus / AutoFill first responder
+    /// or whose hosting `UIViewController` is presenting a modal sheet (e.g., Passwords, Face ID, `<select>`).
+    private func isProtectedFromEviction(_ webView: WKWebView) -> Bool {
+        if containsFirstResponder(webView) {
+            return true
+        }
+        if let hostVC = nearestViewController(for: webView), hostVC.presentedViewController != nil {
+            return true
+        }
+        return false
+    }
+
+    private func containsFirstResponder(_ view: UIView) -> Bool {
+        if view.isFirstResponder { return true }
+        for subview in view.subviews {
+            if containsFirstResponder(subview) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func nearestViewController(for view: UIView) -> UIViewController? {
+        var responder: UIResponder? = view.next
+        while let current = responder {
+            if let vc = current as? UIViewController {
+                return vc
+            }
+            responder = current.next
+        }
+        return nil
+    }
 
     private func makeFlagsUserScript(for flags: TabRuntimeFlags) -> WKUserScript {
         WKUserScript(
@@ -553,9 +620,11 @@ public final class WebViewLRUPool {
     }
 
     private func teardownWebView(_ webView: WKWebView) {
+        webView.endEditing(true)
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
+        webView.scrollView.delegate = nil
         let controller = webView.configuration.userContentController
         adBlockCompiler.clearGeneration(for: controller)
         controller.removeAllScriptMessageHandlers(from: .page)
@@ -568,8 +637,14 @@ public final class WebViewLRUPool {
     }
 
     private func evictAllInactiveOnMemoryWarning() {
-        let activeID = accessOrder.last
-        let victims = accessOrder.filter { $0 != activeID }
+        let protectedLastID = accessOrder.last
+        let victims = accessOrder.filter { id in
+            guard id != activeTabID, id != protectedLastID else { return false }
+            if let webView = liveWebViews[id], isProtectedFromEviction(webView) {
+                return false
+            }
+            return true
+        }
         if !victims.isEmpty {
             PrismLogCenter.record(
                 .warning,
