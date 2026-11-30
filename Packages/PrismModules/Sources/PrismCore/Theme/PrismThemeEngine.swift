@@ -239,45 +239,15 @@ public struct PrismAtmosphericWallpaperView: View {
         case .alpineGlacier:
             PrismAlpineWallpaperView()
         case .crimsonRubyGlow:
-            meshBackdrop(
-                top: .prismHex(0x1A050A),
-                mid: .prismHex(0x380B16),
-                edge: .prismHex(0x0D0305),
-                glowA: .prismHex(0x5A1226),
-                glowB: .prismHex(0xFF2D55, alpha: 0.26)
-            )
+            PrismThemeBackdropView(overrideTokens: PrismThemeID.crimsonLiquidGlass.tokens)
         case .glacierAuroraIce:
-            meshBackdrop(
-                top: .prismHex(0x091524),
-                mid: .prismHex(0x122B43),
-                edge: .prismHex(0x04090E),
-                glowA: .prismHex(0x1F4D62),
-                glowB: .prismHex(0x00F5FF, alpha: 0.20)
-            )
+            PrismThemeBackdropView(overrideTokens: PrismThemeID.glacierLiquidGlass.tokens)
         case .anodizedMintMesh:
-            meshBackdrop(
-                top: .prismHex(0x090B0E),
-                mid: .prismHex(0x12161D),
-                edge: .prismHex(0x050608),
-                glowA: .prismHex(0x132B1F),
-                glowB: .prismHex(0x32D74B, alpha: 0.18)
-            )
+            PrismThemeBackdropView(overrideTokens: PrismThemeID.anodizedObsidian.tokens)
         case .saharaDuskDunes:
-            meshBackdrop(
-                top: .prismHex(0x1A120B),
-                mid: .prismHex(0x2B1D12),
-                edge: .prismHex(0x120C07),
-                glowA: .prismHex(0x452A16),
-                glowB: .prismHex(0xE5A952, alpha: 0.20)
-            )
+            PrismThemeBackdropView(overrideTokens: PrismThemeID.saharaSand.tokens)
         case .spaceBlackSapphire:
-            meshBackdrop(
-                top: .prismHex(0x090A0D),
-                mid: .prismHex(0x12151B),
-                edge: .prismHex(0x050608),
-                glowA: .prismHex(0x15253F),
-                glowB: .prismHex(0x0A84FF, alpha: 0.22)
-            )
+            PrismThemeBackdropView(overrideTokens: PrismThemeID.iPhoneDuo.tokens)
         case .pureObsidianMatte:
             LinearGradient(
                 colors: [.prismHex(0x0A0A0F), .prismHex(0x111118), .prismHex(0x07070B)],
@@ -289,28 +259,6 @@ public struct PrismAtmosphericWallpaperView: View {
                 colors: [tokens.canvasTop, tokens.canvasMid, tokens.canvasEdge],
                 startPoint: .top,
                 endPoint: .bottom
-            )
-        }
-    }
-
-    private func meshBackdrop(top: Color, mid: Color, edge: Color, glowA: Color, glowB: Color) -> some View {
-        ZStack {
-            LinearGradient(
-                colors: [top, mid, edge],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            RadialGradient(
-                colors: [glowA.opacity(0.85), .clear],
-                center: .topTrailing,
-                startRadius: 20,
-                endRadius: 380
-            )
-            RadialGradient(
-                colors: [glowB, .clear],
-                center: .bottomLeading,
-                startRadius: 10,
-                endRadius: 340
             )
         }
     }
