@@ -6,6 +6,7 @@ import WebKit
 public final class PopupWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     private weak var webView: WKWebView?
     private let onClose: @MainActor (WKWebView) -> Void
+    private var didClose = false
 
     public init(
         webView: WKWebView,
@@ -19,7 +20,9 @@ public final class PopupWebViewCoordinator: NSObject, WKNavigationDelegate, WKUI
     }
 
     public func teardown() {
+        didClose = true
         guard let webView else { return }
+        webView.endEditing(true)
         webView.stopLoading()
         if webView.navigationDelegate === self {
             webView.navigationDelegate = nil
@@ -34,6 +37,7 @@ public final class PopupWebViewCoordinator: NSObject, WKNavigationDelegate, WKUI
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction
     ) async -> WKNavigationActionPolicy {
+        guard !didClose else { return .cancel }
         guard let url = navigationAction.request.url else {
             return .allow
         }
@@ -51,6 +55,7 @@ public final class PopupWebViewCoordinator: NSObject, WKNavigationDelegate, WKUI
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
+        guard !didClose else { return nil }
         if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
             webView.load(URLRequest(url: url))
         }
@@ -58,7 +63,17 @@ public final class PopupWebViewCoordinator: NSObject, WKNavigationDelegate, WKUI
     }
 
     public func webViewDidClose(_ webView: WKWebView) {
+        guard !didClose else { return }
+        didClose = true
+        webView.endEditing(true)
         onClose(webView)
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !didClose else { return }
+        if webView.url != nil {
+            webView.reload()
+        }
     }
 }
 
@@ -79,6 +94,7 @@ public struct BrowserPopupSession: Identifiable {
 
     @MainActor
     public func teardown() {
+        webView.endEditing(true)
         coordinator?.teardown()
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -144,6 +160,7 @@ public struct PopupWebViewSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close") {
+                        session.webView.endEditing(true)
                         session.teardown()
                         onDismiss()
                     }
@@ -162,7 +179,9 @@ public struct PopupWebViewSheet: View {
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        session.webView.goBack()
+                        if session.webView.canGoBack {
+                            session.webView.goBack()
+                        }
                     } label: {
                         Image(systemName: "chevron.left")
                     }
@@ -188,7 +207,47 @@ public struct PopupWebViewSheet: View {
     }
 }
 
-private struct PopupWKWebViewHost: UIViewRepresentable {
+/// Dedicated UIViewController host so popup WKWebViews always have a stable UIViewController
+/// presenter in the UIResponder chain for iOS Keyboard Passwords / AutoFill sheets.
+@MainActor
+private final class PopupWebViewContainerController: UIViewController {
+    private weak var hostedWebView: WKWebView?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+    }
+
+    func attach(_ webView: WKWebView) {
+        if hostedWebView === webView && webView.superview === view {
+            return
+        }
+        detachWebView()
+        if webView.superview != nil {
+            webView.removeFromSuperview()
+        }
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+        hostedWebView = webView
+    }
+
+    func detachWebView() {
+        guard let webView = hostedWebView else { return }
+        webView.endEditing(true)
+        if webView.superview === view {
+            webView.removeFromSuperview()
+        }
+        hostedWebView = nil
+    }
+}
+
+private struct PopupWKWebViewHost: UIViewControllerRepresentable {
     let webView: WKWebView
     let onStateChanged: @MainActor (PopupWebViewSnapshot) -> Void
 
@@ -196,29 +255,59 @@ private struct PopupWKWebViewHost: UIViewRepresentable {
         Coordinator(onStateChanged: onStateChanged)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIViewController(context: Context) -> PopupWebViewContainerController {
+        let controller = PopupWebViewContainerController()
+        controller.loadViewIfNeeded()
+        controller.attach(webView)
         context.coordinator.observe(webView)
-        return webView
+        return controller
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIViewController(_ uiViewController: PopupWebViewContainerController, context: Context) {
+        uiViewController.attach(webView)
+        context.coordinator.observeIfNeeded(webView)
+    }
+
+    static func dismantleUIViewController(_ uiViewController: PopupWebViewContainerController, coordinator: Coordinator) {
+        coordinator.teardown()
+        uiViewController.detachWebView()
+    }
 
     @MainActor
     final class Coordinator {
         let onStateChanged: @MainActor (PopupWebViewSnapshot) -> Void
+        private weak var observedWebView: WKWebView?
         private var observations: [NSKeyValueObservation] = []
+        private var isTornDown = false
 
         init(onStateChanged: @escaping @MainActor (PopupWebViewSnapshot) -> Void) {
             self.onStateChanged = onStateChanged
         }
 
-        func observe(_ webView: WKWebView) {
+        func teardown() {
+            isTornDown = true
+            observations.forEach { $0.invalidate() }
             observations.removeAll()
+            observedWebView = nil
+        }
+
+        func observeIfNeeded(_ webView: WKWebView) {
+            guard !isTornDown else { return }
+            if observedWebView !== webView {
+                observe(webView)
+            }
+        }
+
+        func observe(_ webView: WKWebView) {
+            guard !isTornDown else { return }
+            observations.forEach { $0.invalidate() }
+            observations.removeAll()
+            observedWebView = webView
             emitSnapshot(from: webView)
 
             let emit: @Sendable (WKWebView) -> Void = { [weak self] view in
                 Task { @MainActor [weak self, weak view] in
-                    guard let self, let view else { return }
+                    guard let self, !self.isTornDown, let view else { return }
                     self.emitSnapshot(from: view)
                 }
             }
@@ -233,6 +322,7 @@ private struct PopupWKWebViewHost: UIViewRepresentable {
         }
 
         private func emitSnapshot(from webView: WKWebView) {
+            guard !isTornDown else { return }
             let url = webView.url
             let host = url?.host ?? ""
             let isSecure = webView.hasOnlySecureContent || (url?.scheme?.lowercased() == "https")
