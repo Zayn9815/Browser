@@ -172,6 +172,25 @@ private let allIconSpecs: [IconThemeSpec] = [
     ),
 ]
 
+private let frostDarkSpec = IconThemeSpec(
+    iconSetName: "AppIcon-Frost",
+    bgCenter: RGB(r: 32, g: 36, b: 48),
+    bgMid: RGB(r: 18, g: 21, b: 30),
+    bgEdge: RGB(r: 10, g: 11, b: 16),
+    glowPrimary: RGB(r: 220, g: 20, b: 60),
+    glowSecondary: RGB(r: 255, g: 82, b: 112),
+    dispersionTop: RGB(r: 255, g: 94, b: 124),
+    dispersionMid: RGB(r: 220, g: 20, b: 60),
+    dispersionBot: RGB(r: 168, g: 16, b: 48),
+    rightFacetTop: RGB(r: 255, g: 86, b: 118),
+    rightFacetMid: RGB(r: 220, g: 20, b: 60),
+    rightFacetBot: RGB(r: 34, g: 12, b: 22),
+    baseTop: RGB(r: 44, g: 48, b: 62),
+    baseBot: RGB(r: 16, g: 18, b: 26),
+    rimAccent: RGB(r: 255, g: 72, b: 108),
+    isLight: false
+)
+
 private func rgba(_ c: RGB, _ a: CGFloat = 1.0, in space: CGColorSpace) -> CGColor {
     CGColor(colorSpace: space, components: [c.r / 255.0, c.g / 255.0, c.b / 255.0, a])!
 }
@@ -244,10 +263,10 @@ private func renderIcon(spec: IconThemeSpec, tinted: Bool, pixelSize: Int) throw
         }
     }
 
-    // 3. Concentric Precision Optical Rings
+    // 3. Concentric Precision Optical Rings (tightened inside iOS squircle safe zone)
     ctx.saveGState()
     let ringColor = (!tinted && spec.isLight) ? RGB(r: 20, g: 24, b: 36) : RGB(r: 255, g: 255, b: 255)
-    for (radius, alpha) in [(size * 0.39, 0.09), (size * 0.44, 0.05)] {
+    for (radius, alpha) in [(size * 0.35, 0.09), (size * 0.405, 0.05)] {
         ctx.setStrokeColor(rgba(ringColor, alpha, in: colorSpace))
         ctx.setLineWidth(2.0 * scale)
         ctx.addArc(center: center, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
@@ -308,7 +327,10 @@ private func renderIcon(spec: IconThemeSpec, tinted: Bool, pixelSize: Int) throw
         ctx.addPath(bandPath)
         ctx.clip()
 
-        let gradColors = [band.color, rgba(spec.dispersionMid, 0.0, in: colorSpace)] as CFArray
+        let fadeEndColor = tinted
+            ? rgba(180, 180, 190, 0.0, in: colorSpace)
+            : rgba(spec.dispersionMid, 0.0, in: colorSpace)
+        let gradColors = [band.color, fadeEndColor] as CFArray
         if let grad = CGGradient(colorsSpace: colorSpace, colors: gradColors, locations: [0.0, 1.0]) {
             ctx.drawLinearGradient(
                 grad,
@@ -453,7 +475,7 @@ private func writeOpaquePNG(_ image: CGImage, to url: URL) throws {
     }
 }
 
-private func writeAppIconContentsJSON(to dir: URL, standardFile: String, tintedFile: String) throws {
+private func writeAppIconContentsJSON(to dir: URL, standardFile: String, darkFile: String, tintedFile: String) throws {
     let json = """
     {
       "images" : [
@@ -470,7 +492,7 @@ private func writeAppIconContentsJSON(to dir: URL, standardFile: String, tintedF
               "value" : "dark"
             }
           ],
-          "filename" : "\(standardFile)",
+          "filename" : "\(darkFile)",
           "idiom" : "universal",
           "platform" : "ios",
           "size" : "1024x1024"
@@ -532,12 +554,22 @@ do {
         let tintImg = try renderIcon(spec: spec, tinted: true, pixelSize: canvasSize)
         try writeOpaquePNG(stdImg, to: iconDir.appendingPathComponent(stdName))
         try writeOpaquePNG(tintImg, to: iconDir.appendingPathComponent(tintName))
-        try writeAppIconContentsJSON(to: iconDir, standardFile: stdName, tintedFile: tintName)
+
+        let darkName: String
+        if spec.isLight {
+            darkName = "\(spec.iconSetName)-1024-Dark.png"
+            let darkImg = try renderIcon(spec: frostDarkSpec, tinted: false, pixelSize: canvasSize)
+            try writeOpaquePNG(darkImg, to: iconDir.appendingPathComponent(darkName))
+        } else {
+            darkName = stdName
+        }
+
+        try writeAppIconContentsJSON(to: iconDir, standardFile: stdName, darkFile: darkName, tintedFile: tintName)
 
         let previewImg = try renderIcon(spec: spec, tinted: false, pixelSize: previewSize)
         try writePreviewImageSet(image: previewImg, assetName: "IconPreview-\(spec.iconSetName)")
 
-        print("[icon-gen] Generated opaque \(spec.iconSetName) (1024x1024 + tinted + 180x180 preview)")
+        print("[icon-gen] Generated opaque \(spec.iconSetName) (1024x1024 + \(spec.isLight ? "dark + " : "")tinted + 180x180 preview)")
     }
 } catch {
     fputs("[icon-gen] error: \(error)\n", stderr)
