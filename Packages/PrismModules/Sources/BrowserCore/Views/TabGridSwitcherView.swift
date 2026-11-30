@@ -27,6 +27,11 @@ public struct TabGridSwitcherView: View {
         showPrivateSection ? store.incognitoTabs : store.normalTabs
     }
 
+    private func isStartPageTab(_ tab: BrowserTabState) -> Bool {
+        let trimmed = tab.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed.lowercased().hasPrefix("about:blank")
+    }
+
     public var body: some View {
         let tokens = themeEngine.tokens
         ZStack(alignment: .bottom) {
@@ -86,6 +91,7 @@ public struct TabGridSwitcherView: View {
                             .padding(.bottom, 108)
                         }
                     }
+                    .scrollIndicators(.hidden)
                 }
             }
 
@@ -123,6 +129,8 @@ public struct TabGridSwitcherView: View {
             Button("Cancel", role: .cancel) {}
         }
         .task {
+            // Skip capturing a WKWebView snapshot for Start Page tabs so we never save a blank white rectangle.
+            guard !isStartPageTab(store.activeTab) else { return }
             _ = await store.webViewPool.captureSnapshotAndState(
                 for: store.activeTabID,
                 isIncognito: store.activeTab.isIncognito
@@ -213,7 +221,7 @@ public struct TabGridSwitcherView: View {
                             .foregroundStyle(showPrivateSection ? .white : tokens.primaryText)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(showPrivateSection ? Color.purple : Color.clear, in: Capsule())
+                            .background(showPrivateSection ? tokens.incognitoAccent : Color.clear, in: Capsule())
                     }
                     .buttonStyle(.borderless)
                 }
@@ -251,14 +259,36 @@ private struct TabGridCardView: View {
     @State private var thumbnail: UIImage?
     @State private var swipeOffsetX: CGFloat = 0
 
+    private var isStartPage: Bool {
+        let trimmed = tab.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed.lowercased().hasPrefix("about:blank")
+    }
+
+    private var headerIconName: String {
+        if tab.isIncognito {
+            return "eye.slash.fill"
+        }
+        return isStartPage ? "house.fill" : "globe"
+    }
+
+    private var headerTitle: String {
+        if isStartPage {
+            return tab.isIncognito ? "Private Start Page" : "Start Page"
+        }
+        return tab.title.isEmpty ? tab.displayHost : tab.title
+    }
+
     var body: some View {
+        let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let previewShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: tab.isIncognito ? "eye.slash.fill" : "globe")
+                Image(systemName: headerIconName)
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(tab.isIncognito ? .purple : tokens.accent)
+                    .foregroundStyle(tab.isIncognito ? tokens.incognitoAccent : tokens.accent)
 
-                Text(tab.title.isEmpty ? tab.displayHost : tab.title)
+                Text(headerTitle)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(tokens.primaryText)
                     .lineLimit(1)
@@ -280,14 +310,16 @@ private struct TabGridCardView: View {
 
             Button(action: onSelect) {
                 ZStack {
-                    if let thumbnail {
+                    if isStartPage {
+                        startPagePreview
+                    } else if let thumbnail {
                         Image(uiImage: thumbnail)
                             .resizable()
                             .scaledToFill()
                     } else {
-                        tokens.canvasMid.opacity(0.65)
+                        tokens.canvasMid.opacity(0.85)
                         VStack(spacing: 6) {
-                            Image(systemName: tab.urlString.isEmpty ? "pyramid.fill" : "safari")
+                            Image(systemName: "safari")
                                 .font(.title2)
                                 .foregroundStyle(tokens.accent.opacity(0.85))
                             Text(tab.displayHost)
@@ -300,14 +332,19 @@ private struct TabGridCardView: View {
                 }
                 .frame(height: 184)
                 .frame(maxWidth: .infinity)
-                .clipped()
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(previewShape)
                 .padding([.horizontal, .bottom], 6)
             }
             .buttonStyle(.plain)
         }
-        .prismGlassCard(cornerRadius: 18, prominent: isSelected)
-        .shadow(color: isSelected ? tokens.accent.opacity(0.32) : .clear, radius: 10, y: 3)
+        .background(cardShape.fill(tokens.cardSurface))
+        .overlay(
+            cardShape
+                .strokeBorder(
+                    isSelected ? (tab.isIncognito ? tokens.incognitoAccent : tokens.accent) : tokens.glassStroke,
+                    lineWidth: isSelected ? 2 : 1
+                )
+        )
         .offset(x: swipeOffsetX)
         .opacity(max(0.25, 1.0 - Double(abs(swipeOffsetX)) / 220.0))
         .simultaneousGesture(
@@ -333,8 +370,61 @@ private struct TabGridCardView: View {
                     }
                 }
         )
-        .task(id: "\(tab.id.uuidString)-\(snapshotRevision)") {
+        .task(id: "\(tab.id.uuidString)-\(snapshotRevision)-\(isStartPage)") {
+            guard !isStartPage else {
+                thumbnail = nil
+                return
+            }
             thumbnail = await loadThumbnail()
+        }
+    }
+
+    private var startPagePreview: some View {
+        let accentColor = tab.isIncognito ? tokens.incognitoAccent : tokens.accent
+        return ZStack {
+            LinearGradient(
+                colors: [tokens.canvasTop, tokens.canvasMid, tokens.canvasGlow],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            VStack(spacing: 10) {
+                if tab.isIncognito {
+                    ZStack {
+                        Circle()
+                            .fill(tokens.incognitoAccent.opacity(0.20))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "eye.slash.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(tokens.incognitoAccent)
+                    }
+                    .overlay(
+                        Circle()
+                            .strokeBorder(tokens.incognitoAccent.opacity(0.6), lineWidth: 1)
+                    )
+                } else {
+                    PrismLogoEmblemView(size: 32)
+                }
+
+                Text(tab.isIncognito ? "PrismPrivate" : "PrismDM")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(tokens.primaryText)
+
+                // Lightweight themed Favorites grid silhouette
+                HStack(spacing: 8) {
+                    ForEach(0..<4, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(tokens.elevatedSurface.opacity(0.75))
+                            .frame(width: 22, height: 22)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(accentColor.opacity(0.28), lineWidth: 0.75)
+                            )
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .padding(12)
         }
     }
 }
