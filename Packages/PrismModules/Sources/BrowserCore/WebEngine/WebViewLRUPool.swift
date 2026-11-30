@@ -53,7 +53,7 @@ public final class WebViewLRUPool {
     ].compactMap { $0 }
 
     public private(set) var maxLiveWebViews: Int
-    public var configureAdditionalScripts: ((WKUserContentController, UUID) -> Void)?
+    public var configureAdditionalScripts: (@MainActor (WKUserContentController, UUID) -> Void)?
     public var extensionCoordinator: ExtensionRuntimeCoordinator?
     public private(set) var currentTopContentInset: CGFloat = 0
 

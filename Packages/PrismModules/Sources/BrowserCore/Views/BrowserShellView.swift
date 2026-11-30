@@ -284,9 +284,18 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
             )
 
         case .devToolsDrawer:
-            DevToolsDrawerSheet(
-                store: store,
-                devToolsStore: store.devToolsStore
+            DevToolsDrawerView(
+                sessionStore: store.devToolsStore,
+                settings: Binding(
+                    get: { store.settings },
+                    set: { newSettings in
+                        store.settings = newSettings
+                        store.settings.save()
+                    }
+                ),
+                onReloadPage: {
+                    store.reloadOrStop()
+                }
             )
             .prismThemedSheetChrome()
 
