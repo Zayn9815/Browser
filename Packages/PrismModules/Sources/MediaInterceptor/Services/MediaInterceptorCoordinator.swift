@@ -32,8 +32,8 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
     public var isEnabled: Bool = true
 
     public var pendingQualityPickerItem: InterceptedMediaItem?
-    public var onFullscreenHandoff: ((FullscreenPlaybackHandoff) -> Void)?
-    public var onRequestDownload: ((InterceptedMediaItem, HLSStreamVariant?) -> Void)?
+    public var onFullscreenHandoff: (@MainActor (FullscreenPlaybackHandoff) -> Void)?
+    public var onRequestDownload: (@MainActor (InterceptedMediaItem, HLSStreamVariant?) -> Void)?
 
     private var correlatorsByTab: [UUID: BlobStreamCorrelator] = [:]
     private var tabEpoch: [UUID: UInt64] = [:]

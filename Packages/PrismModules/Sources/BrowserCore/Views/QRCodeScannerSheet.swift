@@ -223,7 +223,7 @@ private struct AVFoundationQRScannerRepresentable: UIViewControllerRepresentable
             view.layer.addSublayer(layer)
             previewLayer = layer
 
-            let session = captureSession
+            nonisolated(unsafe) let session = captureSession
             DispatchQueue.global(qos: .userInitiated).async {
                 session.startRunning()
             }
@@ -236,7 +236,7 @@ private struct AVFoundationQRScannerRepresentable: UIViewControllerRepresentable
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
-            let session = captureSession
+            nonisolated(unsafe) let session = captureSession
             DispatchQueue.global(qos: .userInitiated).async {
                 if session.isRunning {
                     session.stopRunning()
@@ -256,7 +256,7 @@ private struct AVFoundationQRScannerRepresentable: UIViewControllerRepresentable
             Task { @MainActor [weak self] in
                 guard let self, !self.didDeliver else { return }
                 self.didDeliver = true
-                let session = self.captureSession
+                nonisolated(unsafe) let session = self.captureSession
                 DispatchQueue.global(qos: .userInitiated).async {
                     session.stopRunning()
                 }
