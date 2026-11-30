@@ -211,7 +211,7 @@ public final class WebViewLRUPool {
 
     public func captureSnapshotAndState(for tabID: UUID, isIncognito: Bool) async -> UIImage? {
         guard let webView = liveWebViews[tabID] else {
-            return loadSnapshotImage(for: tabID, isIncognito: isIncognito)
+            return await loadSnapshotImageAsync(for: tabID, isIncognito: isIncognito)
         }
 
         if let data = webView.interactionState as? Data {
@@ -226,7 +226,7 @@ public final class WebViewLRUPool {
             }
         }
         guard let image else {
-            return loadSnapshotImage(for: tabID, isIncognito: isIncognito)
+            return await loadSnapshotImageAsync(for: tabID, isIncognito: isIncognito)
         }
         let resized = downscaleSnapshot(image, targetSize: CGSize(width: 360, height: 640))
         saveSnapshotImage(resized, compressionQuality: 0.72, for: tabID, isIncognito: isIncognito)
@@ -241,6 +241,20 @@ public final class WebViewLRUPool {
         let url = snapshotURL(for: tabID)
         guard let data = try? Data(contentsOf: url) else { return nil }
         return UIImage(data: data)
+    }
+
+    public func loadSnapshotImageAsync(for tabID: UUID, isIncognito: Bool) async -> UIImage? {
+        if isIncognito {
+            guard let data = incognitoSnapshots[tabID] else { return nil }
+            return await Task.detached(priority: .userInitiated) {
+                UIImage(data: data)
+            }.value
+        }
+        let url = snapshotURL(for: tabID)
+        return await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return UIImage(data: data)
+        }.value
     }
 
     /// Hibernates a tab synchronously (persisting `interactionState`) and tears down its `WKWebView` cleanly.

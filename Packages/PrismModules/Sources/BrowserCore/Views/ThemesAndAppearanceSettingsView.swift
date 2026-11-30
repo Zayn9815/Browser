@@ -4,16 +4,13 @@ import SwiftUI
 
 public struct ThemesAndAppearanceSettingsView: View {
     @Bindable private var store: BrowserStore
-    @State private var themeEngine = PrismThemeEngine.shared
+    @Environment(PrismThemeEngine.self) private var themeEngine
 
     @State private var selectedWallpaperPhoto: PhotosPickerItem?
     @State private var iconStatusMessage: String?
 
     private let iconColumns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12),
+        GridItem(.adaptive(minimum: 74), spacing: 12),
     ]
 
     public init(store: BrowserStore) {
@@ -37,16 +34,16 @@ public struct ThemesAndAppearanceSettingsView: View {
                             dualSwatchDots(
                                 primary: previewTokens.swatchBackground,
                                 secondary: previewTokens.accent,
-                                stroke: previewTokens.hairline
+                                stroke: tokens.glassStroke
                             )
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(themeID.displayName)
                                     .font(.body.weight(isSelected ? .semibold : .regular))
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(tokens.primaryText)
                                 Text(themeID.subtitle)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(tokens.secondaryText)
                                     .lineLimit(1)
                             }
 
@@ -55,12 +52,13 @@ public struct ThemesAndAppearanceSettingsView: View {
                             if isSelected {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.title3)
-                                    .foregroundStyle(tokens.accent)
+                                    .foregroundStyle(tokens.accentText, tokens.accent)
                             }
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             } header: {
                 Text("Theme Palette")
@@ -109,22 +107,22 @@ public struct ThemesAndAppearanceSettingsView: View {
                 ) {
                     HStack {
                         Label("Choose Custom Photo…", systemImage: "photo.on.rectangle.angled")
+                            .foregroundStyle(tokens.primaryText)
                         Spacer()
                         if themeEngine.selectedWallpaper == .customPhoto {
                             Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(tokens.accent)
+                                .foregroundStyle(tokens.accentText, tokens.accent)
                         }
                     }
                 }
+                .accessibilityAddTraits(themeEngine.selectedWallpaper == .customPhoto ? .isSelected : [])
                 .onChange(of: selectedWallpaperPhoto) { _, item in
                     guard let item else { return }
                     Task {
                         if let data = try? await item.loadTransferable(type: Data.self) {
-                            await MainActor.run {
-                                _ = themeEngine.saveCustomWallpaperData(data)
-                                selectedWallpaperPhoto = nil
-                            }
+                            _ = await themeEngine.saveCustomWallpaperData(data)
                         }
+                        selectedWallpaperPhoto = nil
                     }
                 }
 
@@ -156,7 +154,7 @@ public struct ThemesAndAppearanceSettingsView: View {
                             }
                         } label: {
                             VStack(spacing: 6) {
-                                ZStack(alignment: .topTrailing) {
+                                Group {
                                     if let uiImage = UIImage(named: icon.previewAssetName) {
                                         Image(uiImage: uiImage)
                                             .resizable()
@@ -173,27 +171,32 @@ public struct ThemesAndAppearanceSettingsView: View {
                                                     .foregroundStyle(icon.previewAccent)
                                             )
                                     }
-
-                                    if isSelected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.subheadline)
-                                            .foregroundStyle(.white, tokens.accent)
-                                            .offset(x: 4, y: -4)
-                                    }
                                 }
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .strokeBorder(isSelected ? tokens.accent : Color.clear, lineWidth: 2.5)
+                                        .strokeBorder(
+                                            isSelected ? tokens.accent : tokens.glassStroke,
+                                            lineWidth: isSelected ? 2.5 : 0.75
+                                        )
                                 )
+                                .overlay(alignment: .topTrailing) {
+                                    if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.subheadline)
+                                            .foregroundStyle(tokens.accentText, tokens.accent)
+                                            .offset(x: 4, y: -4)
+                                    }
+                                }
 
                                 Text(icon.displayName)
                                     .font(.caption2.weight(isSelected ? .bold : .medium))
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(tokens.primaryText)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderless)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
                 .padding(.vertical, 6)
@@ -201,7 +204,7 @@ public struct ThemesAndAppearanceSettingsView: View {
                 if let iconStatusMessage {
                     Text(iconStatusMessage)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(tokens.secondaryText)
                 }
             } header: {
                 Text("App Icon")
@@ -212,6 +215,9 @@ public struct ThemesAndAppearanceSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .prismThemedScrollChrome()
+        .sensoryFeedback(.selection, trigger: themeEngine.selectedTheme)
+        .sensoryFeedback(.selection, trigger: themeEngine.selectedWallpaper)
+        .sensoryFeedback(.selection, trigger: themeEngine.activeAppIcon)
         .navigationTitle("Themes & Appearance")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -226,7 +232,7 @@ public struct ThemesAndAppearanceSettingsView: View {
             Circle()
                 .fill(secondary)
                 .frame(width: 20, height: 20)
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+                .overlay(Circle().strokeBorder(stroke, lineWidth: 1))
                 .offset(x: 7, y: 2)
         }
         .frame(width: 38, height: 28)
@@ -246,24 +252,25 @@ public struct ThemesAndAppearanceSettingsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(isSelected ? tokens.accent : Color.primary.opacity(0.15), lineWidth: isSelected ? 2.5 : 1)
+                            .strokeBorder(isSelected ? tokens.accent : tokens.glassStroke, lineWidth: isSelected ? 2.5 : 1)
                     )
                     .overlay(alignment: .topTrailing) {
                         if isSelected {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.caption)
-                                .foregroundStyle(.white, tokens.accent)
+                                .foregroundStyle(tokens.accentText, tokens.accent)
                                 .padding(5)
                         }
                     }
 
                 Text(option.displayName)
                     .font(.caption2.weight(isSelected ? .bold : .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(tokens.primaryText)
                     .lineLimit(1)
             }
             .frame(width: 82)
         }
         .buttonStyle(.borderless)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
