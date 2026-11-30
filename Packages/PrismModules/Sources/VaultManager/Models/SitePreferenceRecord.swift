@@ -5,7 +5,7 @@ import SwiftData
 public final class SitePreferenceRecord {
     @Attribute(.unique) public var host: String
     public var adBlockEnabled: Bool
-    public var darkModeEnabled: Bool
+    public var darkModeEnabled: Bool? = nil
     public var preferDesktopUserAgent: Bool
     public var autoReaderMode: Bool
     public var updatedAt: Date
@@ -13,7 +13,7 @@ public final class SitePreferenceRecord {
     public init(
         host: String,
         adBlockEnabled: Bool = true,
-        darkModeEnabled: Bool = false,
+        darkModeEnabled: Bool? = nil,
         preferDesktopUserAgent: Bool = false,
         autoReaderMode: Bool = false,
         updatedAt: Date = .now
