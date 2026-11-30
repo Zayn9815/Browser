@@ -12,12 +12,12 @@ public struct ExtensionInstallReviewSheet: View {
     @State private var allowInIncognito = false
 
     private let packageURL: URL
-    private let onInstalled: (InstalledExtension) -> Void
+    private let onInstalled: @MainActor (InstalledExtension) -> Void
 
     public init(
         coordinator: ExtensionRuntimeCoordinator,
         packageURL: URL,
-        onInstalled: @escaping (InstalledExtension) -> Void
+        onInstalled: @escaping @MainActor (InstalledExtension) -> Void
     ) {
         self.coordinator = coordinator
         self.packageURL = packageURL

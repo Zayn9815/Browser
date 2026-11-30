@@ -16,9 +16,9 @@ public struct ExtensionsManagerSheet: View {
     private let activePageURL: URL?
     private let isIncognito: Bool
     private let isDeveloperMode: Bool
-    private let onSelectExtension: (String) -> Void
-    private let onOpenInstallReview: (URL) -> Void
-    private let onOpenPopup: (String) -> Void
+    private let onSelectExtension: @MainActor (String) -> Void
+    private let onOpenInstallReview: @MainActor (URL) -> Void
+    private let onOpenPopup: @MainActor (String) -> Void
 
     public init(
         coordinator: ExtensionRuntimeCoordinator,
@@ -27,9 +27,9 @@ public struct ExtensionsManagerSheet: View {
         activePageURL: URL?,
         isIncognito: Bool,
         isDeveloperMode: Bool,
-        onSelectExtension: @escaping (String) -> Void,
-        onOpenInstallReview: @escaping (URL) -> Void,
-        onOpenPopup: @escaping (String) -> Void
+        onSelectExtension: @escaping @MainActor (String) -> Void,
+        onOpenInstallReview: @escaping @MainActor (URL) -> Void,
+        onOpenPopup: @escaping @MainActor (String) -> Void
     ) {
         self.coordinator = coordinator
         self.activeTabGrants = activeTabGrants

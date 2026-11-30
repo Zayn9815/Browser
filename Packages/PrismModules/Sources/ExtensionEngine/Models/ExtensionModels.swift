@@ -161,6 +161,45 @@ public struct InstalledExtension: Identifiable, Sendable, Codable, Equatable {
     public var popupPath: String?
     public var optionsPath: String?
     public var iconPath: String?
+    public var allowInIncognito: Bool
+    public var hostAccessMode: HostAccessMode
+    public var isUnpackedDev: Bool
+    public var connectDomains: [String]
+
+    public var author: String {
+        userScript?.author ?? userStyle?.author ?? ""
+    }
+
+    public var summary: String {
+        description
+    }
+
+    public var matchPatterns: [String] {
+        if let scripts = manifest?.contentScripts, !scripts.isEmpty {
+            return scripts.flatMap(\.matches)
+        }
+        if let userScript {
+            return userScript.matches + userScript.includes
+        }
+        return manifest?.hostPermissions ?? []
+    }
+
+    public var grants: [String] {
+        userScript?.grants ?? grantedPermissions
+    }
+
+    public var hasPopup: Bool {
+        if let popupPath, !popupPath.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    public var popupURL: URL? {
+        guard let popupPath, !popupPath.isEmpty else { return nil }
+        let clean = popupPath.hasPrefix("/") ? String(popupPath.dropFirst()) : popupPath
+        return URL(string: "prism-ext://\(id)/\(clean)")
+    }
 
     public init(
         id: String,
@@ -180,7 +219,11 @@ public struct InstalledExtension: Identifiable, Sendable, Codable, Equatable {
         hasBackgroundPage: Bool = false,
         popupPath: String? = nil,
         optionsPath: String? = nil,
-        iconPath: String? = nil
+        iconPath: String? = nil,
+        allowInIncognito: Bool = false,
+        hostAccessMode: HostAccessMode = .onSpecificSites,
+        isUnpackedDev: Bool = false,
+        connectDomains: [String] = []
     ) {
         self.id = id
         self.kind = kind
@@ -200,6 +243,10 @@ public struct InstalledExtension: Identifiable, Sendable, Codable, Equatable {
         self.popupPath = popupPath
         self.optionsPath = optionsPath
         self.iconPath = iconPath
+        self.allowInIncognito = allowInIncognito
+        self.hostAccessMode = hostAccessMode
+        self.isUnpackedDev = isUnpackedDev
+        self.connectDomains = connectDomains
     }
 }
 
