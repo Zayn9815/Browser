@@ -90,6 +90,12 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
         allCandidates(for: tabID).last
     }
 
+    public func dismissCandidate(_ candidate: InterceptedMediaItem, for tabID: UUID) {
+        candidatesByTab[tabID]?.removeAll {
+            $0.id == candidate.id || $0.streamURL == candidate.streamURL
+        }
+    }
+
     public func allCandidates(for tabID: UUID) -> [InterceptedMediaItem] {
         guard isEnabled else { return [] }
         let blockedOrigins = drmBlockedOriginsByTab[tabID] ?? []
