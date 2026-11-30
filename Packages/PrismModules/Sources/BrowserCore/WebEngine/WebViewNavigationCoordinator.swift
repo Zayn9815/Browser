@@ -132,6 +132,15 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
         }
     }
 
+    private static func isBlankURL(_ url: URL?) -> Bool {
+        guard let url else { return true }
+        let normalized = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalized.isEmpty
+            || normalized == "about:blank"
+            || normalized.hasPrefix("about:blank#")
+            || normalized.hasPrefix("about:blank?")
+    }
+
     // MARK: - WKNavigationDelegate
 
     public func webView(
@@ -155,8 +164,12 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
             return .download
         }
 
-        // Main-frame privacy & security URL transformations (tracking param stripping + HTTPS-Only upgrade)
-        if navigationAction.targetFrame?.isMainFrame == true,
+        // Main-frame privacy & security URL transformations (tracking param stripping + HTTPS-Only upgrade).
+        // Never rewrite back/forward or reload navigations so goBack() / swipe-back preserves history cleanly.
+        let isBackForwardOrReload = navigationAction.navigationType == .backForward
+            || navigationAction.navigationType == .reload
+        if !isBackForwardOrReload,
+           navigationAction.targetFrame?.isMainFrame == true,
            ["http", "https"].contains(scheme),
            (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET" {
             var transformed = url
@@ -167,6 +180,9 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
             if settings.httpsOnlyEnabled && transformed.scheme?.lowercased() == "http" && !httpsFallbackHosts.contains(host) {
                 let upgraded = URLTrackingSanitizer.upgradeToHTTPSIfNeeded(transformed, enabled: true)
                 if upgraded != transformed {
+                    if upgradedHTTPRequests.count >= 64 {
+                        upgradedHTTPRequests.removeAll(keepingCapacity: true)
+                    }
                     upgradedHTTPRequests[upgraded.absoluteString] = transformed
                     transformed = upgraded
                 }
@@ -174,14 +190,17 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
             if transformed != url {
                 var newRequest = navigationAction.request
                 newRequest.url = transformed
-                webView.load(newRequest)
+                // Defer load to the next MainActor turn to avoid re-entrant navigation mutation inside decidePolicyFor.
+                Task { @MainActor [weak webView] in
+                    webView?.load(newRequest)
+                }
                 return .cancel
             }
         }
 
         // Allow OAuth/auth popups and about:blank popups through so createWebViewWith preserves window.opener
         if navigationAction.targetFrame == nil {
-            if Self.isLikelyAuthPopup(url: url) || url.absoluteString.lowercased() == "about:blank" {
+            if Self.isLikelyAuthPopup(url: url) || Self.isBlankURL(url) {
                 return .allow
             }
             if ["http", "https"].contains(scheme) {
@@ -231,10 +250,13 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        // Ignore about:blank so Start Page transitions do not rebuild user scripts or flash loading state.
+        if Self.isBlankURL(webView.url) { return }
         eventDelegate?.navigationDidStartLoad(tabID: tabID, url: webView.url)
     }
 
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if Self.isBlankURL(webView.url) { return }
         if let current = webView.url?.absoluteString {
             upgradedHTTPRequests.removeValue(forKey: current)
         }
@@ -242,11 +264,19 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if Self.isBlankURL(webView.url) {
+            // Clear loading state without overwriting Start Page urlString with "about:blank" or recording history.
+            eventDelegate?.navigationDidFinish(tabID: tabID, url: nil, title: nil)
+            return
+        }
         eventDelegate?.navigationDidFinish(tabID: tabID, url: webView.url, title: webView.title)
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if (error as NSError).code == NSURLErrorCancelled { return }
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) {
+            return
+        }
         eventDelegate?.navigationDidFail(tabID: tabID, error: error)
     }
 
@@ -271,6 +301,7 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !Self.isBlankURL(webView.url) else { return }
         let now = Date.now
         crashTimestamps = crashTimestamps.filter { now.timeIntervalSince($0) < 10.0 }
         guard crashTimestamps.count < 2 else { return }
@@ -430,13 +461,14 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        let settings = eventDelegate?.currentSettingsSnapshot ?? BrowserSettingsSnapshot()
+        guard let eventDelegate else { return nil }
+        let settings = eventDelegate.currentSettingsSnapshot
         let url = navigationAction.request.url
         let isAuthFlow = Self.isLikelyAuthPopup(url: url)
         let hasExplicitPopupDimensions = (windowFeatures.width != nil || windowFeatures.height != nil)
 
         // Preserve window.opener for OAuth ("Sign in with Google", Apple, GitHub, Firebase) popups
-        if isAuthFlow || (hasExplicitPopupDimensions && (url == nil || url?.absoluteString == "about:blank")) {
+        if isAuthFlow || (hasExplicitPopupDimensions && Self.isBlankURL(url)) {
             let popupWebView = WKWebView(frame: .zero, configuration: configuration)
             popupWebView.customUserAgent = webView.customUserAgent ?? BrowserEngineDefaults.mobileUserAgent
             popupWebView.allowsBackForwardNavigationGestures = true
@@ -445,19 +477,19 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
             let popupCoordinator = PopupWebViewCoordinator(webView: popupWebView) { [weak eventDelegate] closedWebView in
                 eventDelegate?.navigationDidClosePopup(webView: closedWebView)
             }
-            eventDelegate?.navigationDidRequestPopup(
+            eventDelegate.navigationDidRequestPopup(
                 BrowserPopupSession(webView: popupWebView, coordinator: popupCoordinator)
             )
             return popupWebView
         }
 
         if settings.blockPopups && navigationAction.navigationType == .other {
-            eventDelegate?.navigationDidBlockPopup(tabID: tabID)
+            eventDelegate.navigationDidBlockPopup(tabID: tabID)
             return nil
         }
 
         if let url, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) {
-            eventDelegate?.navigationDidRequestNewTab(url: url, isIncognito: isIncognito)
+            eventDelegate.navigationDidRequestNewTab(url: url, isIncognito: isIncognito)
         }
         return nil
     }
