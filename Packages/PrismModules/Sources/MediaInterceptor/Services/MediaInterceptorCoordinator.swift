@@ -28,6 +28,7 @@ public struct FullscreenPlaybackHandoff: Identifiable, Sendable, Equatable {
 public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
     public private(set) var candidatesByTab: [UUID: [InterceptedMediaItem]] = [:]
     public private(set) var drmBlockedTabs: Set<UUID> = []
+    public private(set) var drmBlockedOriginsByTab: [UUID: Set<String>] = [:]
     public var isEnabled: Bool = true
 
     public var pendingQualityPickerItem: InterceptedMediaItem?
@@ -35,6 +36,7 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
     public var onRequestDownload: ((InterceptedMediaItem, HLSStreamVariant?) -> Void)?
 
     private var correlatorsByTab: [UUID: BlobStreamCorrelator] = [:]
+    private var tabEpoch: [UUID: UInt64] = [:]
 
     public init() {}
 
@@ -55,6 +57,10 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
         if let script = Self.makeMediaSnifferUserScript() {
             userContentController.addUserScript(script)
         }
+        userContentController.removeScriptMessageHandler(
+            forName: MediaInterceptorBridgeInfo.messageHandlerName,
+            contentWorld: .page
+        )
         let weakHandler = WeakScriptMessageHandler(tabID: tabID, delegate: self)
         userContentController.add(
             weakHandler,
@@ -64,19 +70,34 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
     }
 
     public func clearTab(_ tabID: UUID) {
+        tabEpoch[tabID, default: 0] &+= 1
         candidatesByTab.removeValue(forKey: tabID)
         drmBlockedTabs.remove(tabID)
+        drmBlockedOriginsByTab.removeValue(forKey: tabID)
         correlatorsByTab.removeValue(forKey: tabID)
     }
 
+    public func currentEpoch(for tabID: UUID) -> UInt64 {
+        tabEpoch[tabID] ?? 0
+    }
+
+    public func isFrameOriginDRMBlocked(_ frameOrigin: String, for tabID: UUID) -> Bool {
+        let key = normalizedOrigin(frameOrigin)
+        return drmBlockedOriginsByTab[tabID]?.contains(key) == true
+    }
+
     public func activeCandidate(for tabID: UUID) -> InterceptedMediaItem? {
-        guard isEnabled, !drmBlockedTabs.contains(tabID) else { return nil }
-        return candidatesByTab[tabID]?.last(where: { !$0.isDRMProtected })
+        allCandidates(for: tabID).last
     }
 
     public func allCandidates(for tabID: UUID) -> [InterceptedMediaItem] {
-        guard isEnabled, !drmBlockedTabs.contains(tabID) else { return [] }
-        return (candidatesByTab[tabID] ?? []).filter { !$0.isDRMProtected }
+        guard isEnabled else { return [] }
+        let blockedOrigins = drmBlockedOriginsByTab[tabID] ?? []
+        return (candidatesByTab[tabID] ?? []).filter { item in
+            guard !item.isDRMProtected else { return false }
+            let key = normalizedOrigin(item.frameOrigin)
+            return !blockedOrigins.contains(key)
+        }
     }
 
     // MARK: - PrismScriptMessageHandling
@@ -96,14 +117,10 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
 
         switch envelope.event {
         case .drmStreamDetected:
-            var correlator = correlatorsByTab[tabID] ?? BlobStreamCorrelator()
-            correlator.markFrameOriginDRMProtected(frameOrigin)
-            correlatorsByTab[tabID] = correlator
-            drmBlockedTabs.insert(tabID)
-            candidatesByTab[tabID]?.removeAll { $0.frameOrigin?.lowercased() == frameOrigin.lowercased() }
+            markOriginDRMBlocked(frameOrigin, for: tabID)
 
         case .mediaCandidateDetected:
-            if envelope.payload.isDRMProtected == true || drmBlockedTabs.contains(tabID) {
+            if envelope.payload.isDRMProtected == true || isFrameOriginDRMBlocked(frameOrigin, for: tabID) {
                 return
             }
             guard let rawURL = envelope.payload.streamUrl,
@@ -117,6 +134,7 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
                 correlatorsByTab[tabID] = correlator
             }
 
+            let capturedEpoch = tabEpoch[tabID] ?? 0
             Task { @MainActor [weak self, weak webView] in
                 guard let self else { return }
                 let session = await self.snapshotSessionContext(
@@ -127,6 +145,10 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
                     mimeType: envelope.payload.mimeType,
                     suggestedTitle: pageTitle
                 )
+                guard (self.tabEpoch[tabID] ?? 0) == capturedEpoch,
+                      !self.isFrameOriginDRMBlocked(frameOrigin, for: tabID) else {
+                    return
+                }
                 let item = InterceptedMediaItem(
                     candidateId: envelope.payload.candidateId ?? streamURL.absoluteString,
                     streamURL: streamURL,
@@ -147,19 +169,21 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
         case .blobSourceAttached:
             var correlator = correlatorsByTab[tabID] ?? BlobStreamCorrelator()
             let hasDRM = (envelope.payload.hasMediaKeys == true) || (envelope.payload.isDRMProtected == true)
-            guard let correlated = correlator.correlateBlob(
-                frameOrigin: frameOrigin,
-                recentNetworkManifests: envelope.payload.recentNetworkManifests ?? [],
-                hasMediaKeys: hasDRM
-            ) else {
+            guard !isFrameOriginDRMBlocked(frameOrigin, for: tabID),
+                  let correlated = correlator.correlateBlob(
+                    frameOrigin: frameOrigin,
+                    recentNetworkManifests: envelope.payload.recentNetworkManifests ?? [],
+                    hasMediaKeys: hasDRM
+                  ) else {
                 correlatorsByTab[tabID] = correlator
                 if hasDRM {
-                    drmBlockedTabs.insert(tabID)
+                    markOriginDRMBlocked(frameOrigin, for: tabID)
                 }
                 return
             }
             correlatorsByTab[tabID] = correlator
 
+            let capturedEpoch = tabEpoch[tabID] ?? 0
             Task { @MainActor [weak self, weak webView] in
                 guard let self else { return }
                 let session = await self.snapshotSessionContext(
@@ -170,6 +194,10 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
                     mimeType: correlated.containerHint == .m3u8 ? "application/vnd.apple.mpegurl" : "application/dash+xml",
                     suggestedTitle: pageTitle
                 )
+                guard (self.tabEpoch[tabID] ?? 0) == capturedEpoch,
+                      !self.isFrameOriginDRMBlocked(frameOrigin, for: tabID) else {
+                    return
+                }
                 let item = InterceptedMediaItem(
                     candidateId: envelope.payload.videoElementId ?? correlated.url.absoluteString,
                     streamURL: correlated.url,
@@ -188,7 +216,8 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
             }
 
         case .fullscreenIntercepted:
-            guard envelope.payload.isDRMProtected != true, !drmBlockedTabs.contains(tabID) else {
+            guard envelope.payload.isDRMProtected != true,
+                  !isFrameOriginDRMBlocked(frameOrigin, for: tabID) else {
                 return
             }
             let rawStream = envelope.payload.resolvedStreamUrl ?? activeCandidate(for: tabID)?.streamURL.absoluteString
@@ -199,16 +228,17 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
             let rate = Float(envelope.payload.playbackRate ?? 1.0)
             let hint = parseHint(envelope.payload.containerHint, url: streamURL)
 
-            // Pause underlying webpage video inside its exact frame in .page world so zero double audio plays
+            // Pause underlying webpage video inside its exact frame in .page world using safe argument binding
             if let webView {
-                let escapedId = videoElementId.replacingOccurrences(of: "'", with: "")
-                webView.evaluateJavaScript(
-                    "if (window.__prismPauseInterceptedVideo) { window.__prismPauseInterceptedVideo('\(escapedId)'); }",
+                webView.callAsyncJavaScript(
+                    "if (window.__prismPauseInterceptedVideo) { window.__prismPauseInterceptedVideo(videoElementId); }",
+                    arguments: ["videoElementId": videoElementId],
                     in: frameInfo,
                     in: .page
                 ) { _ in }
             }
 
+            let capturedEpoch = tabEpoch[tabID] ?? 0
             Task { @MainActor [weak self, weak webView] in
                 guard let self else { return }
                 let session = await self.snapshotSessionContext(
@@ -219,6 +249,10 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
                     mimeType: envelope.payload.mimeType,
                     suggestedTitle: pageTitle
                 )
+                guard (self.tabEpoch[tabID] ?? 0) == capturedEpoch,
+                      !self.isFrameOriginDRMBlocked(frameOrigin, for: tabID) else {
+                    return
+                }
                 let item = InterceptedMediaItem(
                     candidateId: videoElementId.isEmpty ? streamURL.absoluteString : videoElementId,
                     streamURL: streamURL,
@@ -245,12 +279,25 @@ public final class MediaInterceptorCoordinator: PrismScriptMessageHandling {
 
         case .videoPlaybackState:
             if envelope.payload.isDRMProtected == true {
-                drmBlockedTabs.insert(tabID)
+                markOriginDRMBlocked(frameOrigin, for: tabID)
             }
         }
     }
 
     // MARK: - Private Validation & Session Capture
+
+    private func markOriginDRMBlocked(_ frameOrigin: String, for tabID: UUID) {
+        let key = normalizedOrigin(frameOrigin)
+        var correlator = correlatorsByTab[tabID] ?? BlobStreamCorrelator()
+        correlator.markFrameOriginDRMProtected(frameOrigin)
+        correlatorsByTab[tabID] = correlator
+        drmBlockedOriginsByTab[tabID, default: []].insert(key)
+        candidatesByTab[tabID]?.removeAll { normalizedOrigin($0.frameOrigin) == key }
+    }
+
+    private func normalizedOrigin(_ raw: String?) -> String {
+        (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
 
     private func decodeValidatedEnvelope(from body: Any) -> MediaBridgeEnvelope? {
         guard JSONSerialization.isValidJSONObject(body),

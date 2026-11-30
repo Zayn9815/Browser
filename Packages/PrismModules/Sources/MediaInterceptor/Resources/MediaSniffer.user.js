@@ -127,7 +127,14 @@
         if (!id) {
             id = '__prism_vid_' + (state.nextVideoId++);
             state.videoMap.set(video, id);
-            state.idToVideo.set(id, video);
+            state.idToVideo.set(id, new WeakRef(video));
+            if (state.idToVideo.size > 64) {
+                for (const [key, ref] of state.idToVideo.entries()) {
+                    if (!ref || !ref.deref()) {
+                        state.idToVideo.delete(key);
+                    }
+                }
+            }
         }
         return id;
     }
@@ -279,10 +286,14 @@
         configurable: true,
         value: function(videoElementId) {
             try {
-                const target = state.idToVideo.get(videoElementId);
+                const ref = state.idToVideo.get(videoElementId);
+                const target = ref ? ref.deref() : null;
                 if (target) {
                     target.pause();
                 } else {
+                    if (ref) {
+                        state.idToVideo.delete(videoElementId);
+                    }
                     document.querySelectorAll('video').forEach((v) => {
                         try { v.pause(); } catch (_) {}
                     });
@@ -291,23 +302,12 @@
         }
     });
 
-    // 1. EME / DRM Detection Hooks (Never intercept FairPlay / Widevine / PlayReady)
-    if (navigator && typeof navigator.requestMediaKeySystemAccess === 'function') {
-        const origRequestMKSA = navigator.requestMediaKeySystemAccess.bind(navigator);
-        navigator.requestMediaKeySystemAccess = function() {
-            return origRequestMKSA.apply(this, arguments).then((access) => {
-                state.frameHasEME = true;
-                postEvent('DRM_STREAM_DETECTED', { isDRMProtected: true, hasMediaKeys: true });
-                return access;
-            });
-        };
-    }
-
+    // 1. EME / DRM Detection Hooks (Emit DRM_STREAM_DETECTED only on non-null setMediaKeys or encrypted event)
     if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype) {
         if (typeof HTMLMediaElement.prototype.setMediaKeys === 'function') {
             const origSetKeys = HTMLMediaElement.prototype.setMediaKeys;
             HTMLMediaElement.prototype.setMediaKeys = function(keys) {
-                if (keys) {
+                if (keys != null) {
                     state.frameHasEME = true;
                     try { this.dataset.prismDrm = '1'; } catch (_) {}
                     postEvent('DRM_STREAM_DETECTED', {
