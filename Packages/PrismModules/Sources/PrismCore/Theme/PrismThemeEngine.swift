@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Observation
 import SwiftUI
 import UIKit
@@ -23,6 +24,10 @@ public final class PrismThemeEngine {
     public private(set) var activeAppIcon: PrismAlternateAppIcon
     public private(set) var customWallpaperImage: UIImage?
     public private(set) var iconChangeError: String?
+    public private(set) var isLowPowerModeEnabled: Bool
+
+    @ObservationIgnored
+    private nonisolated(unsafe) var powerStateTask: Task<Void, Never>?
 
     private static let themeKey = "prismdm.v2.selectedTheme"
     private static let wallpaperKey = "prismdm.v2.selectedWallpaper"
@@ -57,7 +62,30 @@ public final class PrismThemeEngine {
             self.activeAppIcon = .crimsonDefault
         }
 
-        self.customWallpaperImage = Self.loadCustomWallpaperFromDisk()
+        self.isLowPowerModeEnabled = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+        self.powerStateTask = Task { @MainActor [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: .NSProcessInfoPowerStateDidChange) {
+                guard let self else { break }
+                self.isLowPowerModeEnabled = ProcessInfo.processInfo.isLowPowerModeEnabled
+            }
+        }
+
+        Task.detached(priority: .utility) { [weak self] in
+            guard let url = try? Self.customWallpaperFileURL(),
+                  FileManager.default.fileExists(atPath: url.path),
+                  let image = Self.loadDownscaledWallpaper(from: url, maxPixelSize: 1800) else {
+                return
+            }
+            await MainActor.run { [weak self] in
+                guard let self, self.customWallpaperImage == nil else { return }
+                self.customWallpaperImage = image
+            }
+        }
+    }
+
+    deinit {
+        powerStateTask?.cancel()
     }
 
     public func applyAlternateAppIcon(_ icon: PrismAlternateAppIcon) async {
@@ -75,19 +103,26 @@ public final class PrismThemeEngine {
         }
     }
 
-    public func saveCustomWallpaperData(_ rawData: Data) -> Bool {
-        guard let image = UIImage(data: rawData) else { return false }
-        let downscaled = Self.downscaleForScreen(image, maxDimension: 1800)
-        guard let jpeg = downscaled.jpegData(compressionQuality: 0.84) else { return false }
-        do {
-            let url = try Self.customWallpaperFileURL()
-            try jpeg.write(to: url, options: .atomic)
-            customWallpaperImage = downscaled
-            selectedWallpaper = .customPhoto
-            return true
-        } catch {
-            return false
-        }
+    @discardableResult
+    public func saveCustomWallpaperData(_ rawData: Data) async -> Bool {
+        let downscaled: UIImage? = await Task.detached(priority: .userInitiated) {
+            guard let image = Self.decodeDownscaledImage(from: rawData, maxPixelSize: 1800),
+                  let jpeg = image.jpegData(compressionQuality: 0.84) else {
+                return nil
+            }
+            do {
+                let url = try Self.customWallpaperFileURL()
+                try jpeg.write(to: url, options: .atomic)
+                return image
+            } catch {
+                return nil
+            }
+        }.value
+
+        guard let downscaled else { return false }
+        customWallpaperImage = downscaled
+        selectedWallpaper = .customPhoto
+        return true
     }
 
     public func clearCustomWallpaper() {
@@ -100,7 +135,7 @@ public final class PrismThemeEngine {
         }
     }
 
-    private static func customWallpaperFileURL() throws -> URL {
+    private nonisolated static func customWallpaperFileURL() throws -> URL {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
@@ -111,52 +146,75 @@ public final class PrismThemeEngine {
         return support.appendingPathComponent("start_wallpaper.jpg")
     }
 
-    private static func loadCustomWallpaperFromDisk() -> UIImage? {
-        guard let url = try? customWallpaperFileURL(),
-              let data = try? Data(contentsOf: url) else {
+    private nonisolated static func loadDownscaledWallpaper(from url: URL, maxPixelSize: Int = 1800) -> UIImage? {
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
             return nil
         }
-        return UIImage(data: data)
+        return makeThumbnail(from: source, maxPixelSize: maxPixelSize)
     }
 
-    private static func downscaleForScreen(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
-        let size = image.size
-        let longest = max(size.width, size.height)
-        guard longest > maxDimension, longest > 0 else { return image }
-        let scale = maxDimension / longest
-        let target = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
-        let renderer = UIGraphicsImageRenderer(size: target)
-        return renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: target))
+    private nonisolated static func decodeDownscaledImage(from data: Data, maxPixelSize: Int = 1800) -> UIImage? {
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return nil
         }
+        return makeThumbnail(from: source, maxPixelSize: maxPixelSize)
+    }
+
+    private nonisolated static func makeThumbnail(from source: CGImageSource, maxPixelSize: Int) -> UIImage? {
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage, scale: 1.0, orientation: .up)
     }
 }
 
 /// Static, battery-friendly atmospheric background view (zero continuous GPU animations).
 public struct PrismAtmosphericWallpaperView: View {
-    @Bindable private var themeEngine: PrismThemeEngine
+    @Environment(PrismThemeEngine.self) private var environmentThemeEngine: PrismThemeEngine?
+    private let explicitThemeEngine: PrismThemeEngine?
     private let overrideWallpaper: PrismWallpaperOption?
 
     public init(
-        themeEngine: PrismThemeEngine = .shared,
+        themeEngine: PrismThemeEngine? = nil,
         overrideWallpaper: PrismWallpaperOption? = nil
     ) {
-        self.themeEngine = themeEngine
+        self.explicitThemeEngine = themeEngine
         self.overrideWallpaper = overrideWallpaper
     }
 
+    private var resolvedThemeEngine: PrismThemeEngine {
+        explicitThemeEngine ?? environmentThemeEngine ?? .shared
+    }
+
     private var effectiveWallpaper: PrismWallpaperOption {
-        overrideWallpaper ?? themeEngine.selectedWallpaper
+        overrideWallpaper ?? resolvedThemeEngine.selectedWallpaper
     }
 
     public var body: some View {
-        let tokens = themeEngine.tokens
+        let engine = resolvedThemeEngine
+        let tokens = engine.tokens
         ZStack {
-            if effectiveWallpaper == .customPhoto, let image = themeEngine.customWallpaperImage {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .ignoresSafeArea()
+            if effectiveWallpaper == .customPhoto, let image = engine.customWallpaperImage {
+                GeometryReader { geo in
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                }
+                .ignoresSafeArea()
                 // Adaptive contrast scrim ensuring Start Page text & tiles remain legible
                 LinearGradient(
                     colors: tokens.isLight

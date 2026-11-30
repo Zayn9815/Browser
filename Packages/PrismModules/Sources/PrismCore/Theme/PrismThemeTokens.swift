@@ -48,7 +48,7 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 elevatedSurface: .prismHex(0x2C0811),
                 cardSurface: .prismHex(0x3A0C18, alpha: 0.54),
                 plainCellSurface: .prismHex(0x3A0C18, alpha: 0.42),
-                glassTint: .prismHex(0x3A0C18, alpha: 0.54),
+                glassTint: .prismHex(0x3A0C18),
                 glassAlpha: 0.54,
                 glassStroke: .prismHex(0xFFE0E8, alpha: 0.32),
                 glassSecondaryStroke: .prismHex(0xFF6482, alpha: 0.26),
@@ -58,11 +58,15 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 primaryText: .prismHex(0xFFFFFF),
                 secondaryText: .prismHex(0xF4B8C4),
                 tertiaryText: .prismHex(0xFFDCE4, alpha: 0.78),
-                accent: .prismHex(0xFF2D55),
+                accent: .prismHex(0xD9163F),
                 secondaryAccent: .prismHex(0xFF6482),
+                textAccent: .prismHex(0xFF4D6D),
                 accentText: .prismHex(0xFFFFFF),
                 activePill: .prismHex(0xA81838),
                 destructive: .prismHex(0xFF453A),
+                success: .prismHex(0x30D158),
+                warning: .prismHex(0xFFB340),
+                incognitoAccent: .prismHex(0xC77DFF),
                 preferredColorScheme: .dark,
                 swatchBackground: .prismHex(0x1A050A)
             )
@@ -77,7 +81,7 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 elevatedSurface: .prismHex(0x161920),
                 cardSurface: .prismHex(0x161920, alpha: 0.72),
                 plainCellSurface: .prismHex(0x161920, alpha: 0.56),
-                glassTint: .prismHex(0x161920, alpha: 0.72),
+                glassTint: .prismHex(0x161920),
                 glassAlpha: 0.72,
                 glassStroke: .prismHex(0xFFFFFF, alpha: 0.30),
                 glassSecondaryStroke: .prismHex(0x5AC8FA, alpha: 0.24),
@@ -89,9 +93,13 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 tertiaryText: .prismHex(0xC3C9D3, alpha: 0.80),
                 accent: .prismHex(0x0A84FF),
                 secondaryAccent: .prismHex(0x5AC8FA),
+                textAccent: .prismHex(0x409CFF),
                 accentText: .prismHex(0xFFFFFF),
-                activePill: .prismHex(0x0A84FF),
+                activePill: .prismHex(0x0071E3),
                 destructive: .prismHex(0xFF453A),
+                success: .prismHex(0x30D158),
+                warning: .prismHex(0xFFB340),
+                incognitoAccent: .prismHex(0xC77DFF),
                 preferredColorScheme: .dark,
                 swatchBackground: .prismHex(0x12151B)
             )
@@ -106,7 +114,7 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 elevatedSurface: .prismHex(0x11283F),
                 cardSurface: .prismHex(0x102A45, alpha: 0.48),
                 plainCellSurface: .prismHex(0x102A45, alpha: 0.36),
-                glassTint: .prismHex(0x102A45, alpha: 0.48),
+                glassTint: .prismHex(0x102A45),
                 glassAlpha: 0.48,
                 glassStroke: .prismHex(0xE0FFFF, alpha: 0.32),
                 glassSecondaryStroke: .prismHex(0x80F0FF, alpha: 0.22),
@@ -118,9 +126,13 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 tertiaryText: .prismHex(0xD1E8FA, alpha: 0.82),
                 accent: .prismHex(0x00F5FF),
                 secondaryAccent: .prismHex(0x4FFFB0),
+                textAccent: .prismHex(0x00F5FF),
                 accentText: .prismHex(0x071A2B),
                 activePill: .prismHex(0x0E5A74),
-                destructive: .prismHex(0xFF453A),
+                destructive: .prismHex(0xFF6961),
+                success: .prismHex(0x30D158),
+                warning: .prismHex(0xFFB340),
+                incognitoAccent: .prismHex(0xC77DFF),
                 preferredColorScheme: .dark,
                 swatchBackground: .prismHex(0x122B43)
             )
@@ -135,7 +147,7 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 elevatedSurface: .prismHex(0x141820),
                 cardSurface: .prismHex(0x12161D, alpha: 0.74),
                 plainCellSurface: .prismHex(0x12161D, alpha: 0.60),
-                glassTint: .prismHex(0x12161D, alpha: 0.74),
+                glassTint: .prismHex(0x12161D),
                 glassAlpha: 0.74,
                 glassStroke: .prismHex(0xDAE2EE, alpha: 0.26),
                 glassSecondaryStroke: .prismHex(0x32D74B, alpha: 0.24),
@@ -147,9 +159,13 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 tertiaryText: .prismHex(0xC4CCD8, alpha: 0.80),
                 accent: .prismHex(0x32D74B),
                 secondaryAccent: .prismHex(0x63E686),
+                textAccent: .prismHex(0x32D74B),
                 accentText: .prismHex(0x06140A),
                 activePill: .prismHex(0x1E7D32),
                 destructive: .prismHex(0xFF453A),
+                success: .prismHex(0x30D158),
+                warning: .prismHex(0xFFB340),
+                incognitoAccent: .prismHex(0xC77DFF),
                 preferredColorScheme: .dark,
                 swatchBackground: .prismHex(0x12161D)
             )
@@ -164,7 +180,7 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 elevatedSurface: .prismHex(0x24180F),
                 cardSurface: .prismHex(0x2B1D12, alpha: 0.68),
                 plainCellSurface: .prismHex(0x2B1D12, alpha: 0.50),
-                glassTint: .prismHex(0x2B1D12, alpha: 0.68),
+                glassTint: .prismHex(0x2B1D12),
                 glassAlpha: 0.68,
                 glassStroke: .prismHex(0xF5D6A7, alpha: 0.34),
                 glassSecondaryStroke: .prismHex(0xD97742, alpha: 0.28),
@@ -176,9 +192,13 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 tertiaryText: .prismHex(0xEAD7BF, alpha: 0.82),
                 accent: .prismHex(0xE5A952),
                 secondaryAccent: .prismHex(0xD97742),
+                textAccent: .prismHex(0xE5A952),
                 accentText: .prismHex(0x1A120B),
-                activePill: .prismHex(0xB87424),
+                activePill: .prismHex(0x945B18),
                 destructive: .prismHex(0xFF453A),
+                success: .prismHex(0x30D158),
+                warning: .prismHex(0xFFB340),
+                incognitoAccent: .prismHex(0xC77DFF),
                 preferredColorScheme: .dark,
                 swatchBackground: .prismHex(0x261A10)
             )
@@ -193,7 +213,7 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 elevatedSurface: .prismHex(0x1C1C1E),
                 cardSurface: .prismHex(0x1C1C1E, alpha: 0.88),
                 plainCellSurface: .prismHex(0x1C1C1E, alpha: 0.82),
-                glassTint: .prismHex(0x1C1C1E, alpha: 0.88),
+                glassTint: .prismHex(0x1C1C1E),
                 glassAlpha: 0.88,
                 glassStroke: .prismHex(0xFFFFFF, alpha: 0.16),
                 glassSecondaryStroke: .prismHex(0x0A84FF, alpha: 0.22),
@@ -205,9 +225,13 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 tertiaryText: .prismHex(0xD1D1D6, alpha: 0.82),
                 accent: .prismHex(0x0A84FF),
                 secondaryAccent: .prismHex(0x64D2FF),
+                textAccent: .prismHex(0x409CFF),
                 accentText: .prismHex(0xFFFFFF),
-                activePill: .prismHex(0x0A84FF),
+                activePill: .prismHex(0x0071E3),
                 destructive: .prismHex(0xFF453A),
+                success: .prismHex(0x30D158),
+                warning: .prismHex(0xFFB340),
+                incognitoAccent: .prismHex(0xC77DFF),
                 preferredColorScheme: .dark,
                 swatchBackground: .prismHex(0x0E0E10)
             )
@@ -222,7 +246,7 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 elevatedSurface: .prismHex(0xFFFFFF),
                 cardSurface: .prismHex(0xFFFFFF, alpha: 0.78),
                 plainCellSurface: .prismHex(0xFFFFFF, alpha: 0.68),
-                glassTint: .prismHex(0xFFFFFF, alpha: 0.76),
+                glassTint: .prismHex(0xFFFFFF),
                 glassAlpha: 0.76,
                 glassStroke: .prismHex(0x11131A, alpha: 0.14),
                 glassSecondaryStroke: .prismHex(0xDC143C, alpha: 0.22),
@@ -233,10 +257,14 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
                 secondaryText: .prismHex(0x4A5164),
                 tertiaryText: .prismHex(0x646D82),
                 accent: .prismHex(0xDC143C),
-                secondaryAccent: .prismHex(0xFF2D55),
+                secondaryAccent: .prismHex(0xC8143C),
+                textAccent: .prismHex(0xC8143C),
                 accentText: .prismHex(0xFFFFFF),
                 activePill: .prismHex(0xDC143C),
                 destructive: .prismHex(0xD70015),
+                success: .prismHex(0x1B7A34),
+                warning: .prismHex(0x9A5500),
+                incognitoAccent: .prismHex(0x7B2CBF),
                 preferredColorScheme: .light,
                 swatchBackground: .prismHex(0xF0F2F8)
             )
@@ -265,9 +293,13 @@ public struct PrismThemeTokens: Sendable {
     public let tertiaryText: Color
     public let accent: Color
     public let secondaryAccent: Color
+    public let textAccent: Color
     public let accentText: Color
     public let activePill: Color
     public let destructive: Color
+    public let success: Color
+    public let warning: Color
+    public let incognitoAccent: Color
     public let preferredColorScheme: ColorScheme
     public let swatchBackground: Color
 

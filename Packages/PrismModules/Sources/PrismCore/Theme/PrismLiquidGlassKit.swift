@@ -5,7 +5,7 @@ import SwiftUI
 /// Battery-friendly multi-stop atmospheric backdrop matching `wqfiles` material richness.
 /// Completely static at rest so iPhone ProMotion drops cleanly to 1–10 Hz with zero continuous GPU wake-ups.
 public struct PrismThemeBackdropView: View {
-    @State private var themeEngine = PrismThemeEngine.shared
+    @Environment(PrismThemeEngine.self) private var themeEngine
     private let overrideTokens: PrismThemeTokens?
 
     public init(overrideTokens: PrismThemeTokens? = nil) {
@@ -82,6 +82,8 @@ public struct PrismThemeBackdropView: View {
                 .frame(width: w * 0.78, height: w * 0.78)
                 .position(x: w * 0.09, y: h * 0.86)
             }
+            .clipped()
+            .drawingGroup()
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -91,9 +93,13 @@ public struct PrismThemeBackdropView: View {
 // MARK: - Alpine Glacier Layered Mountain Wallpaper (Safari iOS 26 reference preset)
 
 public struct PrismAlpineWallpaperView: View {
+    @Environment(PrismThemeEngine.self) private var themeEngine
+
     public init() {}
 
     public var body: some View {
+        let isLightTheme = themeEngine.tokens.isLight
+
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
@@ -105,13 +111,21 @@ public struct PrismAlpineWallpaperView: View {
                     endPoint: .bottom
                 )
 
-                // Distant sunlit ridge
+                // Distant sunlit ridge (smooth quadratic Bezier contours)
                 Path { p in
                     p.move(to: CGPoint(x: 0, y: h * 0.46))
-                    p.addLine(to: CGPoint(x: w * 0.28, y: h * 0.38))
-                    p.addLine(to: CGPoint(x: w * 0.54, y: h * 0.44))
-                    p.addLine(to: CGPoint(x: w * 0.82, y: h * 0.34))
-                    p.addLine(to: CGPoint(x: w, y: h * 0.40))
+                    p.addQuadCurve(
+                        to: CGPoint(x: w * 0.41, y: h * 0.41),
+                        control: CGPoint(x: w * 0.24, y: h * 0.35)
+                    )
+                    p.addQuadCurve(
+                        to: CGPoint(x: w * 0.72, y: h * 0.38),
+                        control: CGPoint(x: w * 0.56, y: h * 0.46)
+                    )
+                    p.addQuadCurve(
+                        to: CGPoint(x: w, y: h * 0.40),
+                        control: CGPoint(x: w * 0.85, y: h * 0.31)
+                    )
                     p.addLine(to: CGPoint(x: w, y: h))
                     p.addLine(to: CGPoint(x: 0, y: h))
                     p.closeSubpath()
@@ -122,13 +136,21 @@ public struct PrismAlpineWallpaperView: View {
                     endPoint: .bottom
                 ))
 
-                // Mid alpine ridge
+                // Mid alpine ridge (smooth quadratic Bezier contours)
                 Path { p in
                     p.move(to: CGPoint(x: 0, y: h * 0.56))
-                    p.addLine(to: CGPoint(x: w * 0.22, y: h * 0.49))
-                    p.addLine(to: CGPoint(x: w * 0.48, y: h * 0.55))
-                    p.addLine(to: CGPoint(x: w * 0.76, y: h * 0.47))
-                    p.addLine(to: CGPoint(x: w, y: h * 0.54))
+                    p.addQuadCurve(
+                        to: CGPoint(x: w * 0.36, y: h * 0.52),
+                        control: CGPoint(x: w * 0.20, y: h * 0.46)
+                    )
+                    p.addQuadCurve(
+                        to: CGPoint(x: w * 0.66, y: h * 0.50),
+                        control: CGPoint(x: w * 0.50, y: h * 0.57)
+                    )
+                    p.addQuadCurve(
+                        to: CGPoint(x: w, y: h * 0.54),
+                        control: CGPoint(x: w * 0.80, y: h * 0.44)
+                    )
                     p.addLine(to: CGPoint(x: w, y: h))
                     p.addLine(to: CGPoint(x: 0, y: h))
                     p.closeSubpath()
@@ -139,12 +161,17 @@ public struct PrismAlpineWallpaperView: View {
                     endPoint: .bottom
                 ))
 
-                // Foreground glacier valley
+                // Foreground glacier valley (smooth quadratic Bezier contours)
                 Path { p in
                     p.move(to: CGPoint(x: 0, y: h * 0.72))
-                    p.addLine(to: CGPoint(x: w * 0.32, y: h * 0.66))
-                    p.addLine(to: CGPoint(x: w * 0.65, y: h * 0.75))
-                    p.addLine(to: CGPoint(x: w, y: h * 0.69))
+                    p.addQuadCurve(
+                        to: CGPoint(x: w * 0.48, y: h * 0.70),
+                        control: CGPoint(x: w * 0.28, y: h * 0.63)
+                    )
+                    p.addQuadCurve(
+                        to: CGPoint(x: w, y: h * 0.69),
+                        control: CGPoint(x: w * 0.72, y: h * 0.78)
+                    )
                     p.addLine(to: CGPoint(x: w, y: h))
                     p.addLine(to: CGPoint(x: 0, y: h))
                     p.closeSubpath()
@@ -154,7 +181,22 @@ public struct PrismAlpineWallpaperView: View {
                     startPoint: .top,
                     endPoint: .bottom
                 ))
+
+                // Adaptive dark-theme contrast scrim so light foreground text remains legible
+                if !isLightTheme {
+                    LinearGradient(
+                        colors: [
+                            Color.black.opacity(0.46),
+                            Color.black.opacity(0.32),
+                            Color.black.opacity(0.54),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
             }
+            .clipped()
+            .drawingGroup()
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -165,53 +207,36 @@ public struct PrismAlpineWallpaperView: View {
 
 private struct PrismGlassCardModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var themeEngine = PrismThemeEngine.shared
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(PrismThemeEngine.self) private var themeEngine
 
     let cornerRadius: CGFloat
     let prominent: Bool
 
     func body(content: Content) -> some View {
         let tokens = themeEngine.tokens
-        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let highContrast = colorSchemeContrast == .increased
+        let useSolidFallback = reduceTransparency || highContrast || themeEngine.isLowPowerModeEnabled
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-        if reduceTransparency || lowPower {
+        if useSolidFallback {
             content
                 .background(tokens.elevatedSurface, in: shape)
                 .overlay(
                     shape.strokeBorder(
-                        prominent ? tokens.accent.opacity(0.60) : tokens.glassStroke,
-                        lineWidth: prominent ? 1.15 : 0.85
+                        prominent ? tokens.accent.opacity(highContrast ? 0.90 : 0.60) : tokens.glassStroke,
+                        lineWidth: highContrast ? 1.5 : (prominent ? 1.15 : 0.85)
                     )
                 )
         } else {
+            let tintColor = tokens.glassTint.opacity(tokens.glassAlpha)
             content
-                .background {
-                    shape
-                        .fill(tokens.cardSurface)
-                        .overlay(
-                            LinearGradient(
-                                colors: [
-                                    tokens.sheen.opacity(tokens.sheenAlpha * (prominent ? 1.6 : 1.0)),
-                                    .clear,
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .clipShape(shape)
-                        )
-                }
-                .glassEffect(.regular.tint(tokens.glassTint.opacity(tokens.isLight ? 0.45 : 0.65)), in: shape)
+                .glassEffect(.regular.tint(tintColor), in: shape)
                 .overlay(
                     shape.strokeBorder(
-                        prominent ? tokens.accent.opacity(0.65) : tokens.glassStroke,
-                        lineWidth: prominent ? 1.15 : 0.85
+                        prominent ? tokens.accent.opacity(0.65) : Color.clear,
+                        lineWidth: prominent ? 1.15 : 0
                     )
-                )
-                .overlay(
-                    shape
-                        .inset(by: 0.9)
-                        .strokeBorder(tokens.glassSecondaryStroke.opacity(0.55), lineWidth: 0.5)
                 )
         }
     }
@@ -219,23 +244,25 @@ private struct PrismGlassCardModifier: ViewModifier {
 
 private struct PrismGlassPillModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var themeEngine = PrismThemeEngine.shared
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(PrismThemeEngine.self) private var themeEngine
 
     let prominent: Bool
     let interactive: Bool
 
     func body(content: Content) -> some View {
         let tokens = themeEngine.tokens
-        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        let tintColor = prominent ? tokens.accent : tokens.glassTint.opacity(tokens.isLight ? 0.50 : 0.72)
+        let highContrast = colorSchemeContrast == .increased
+        let useSolidFallback = reduceTransparency || highContrast || themeEngine.isLowPowerModeEnabled
+        let tintColor = prominent ? tokens.accent : tokens.glassTint.opacity(tokens.glassAlpha)
 
-        if reduceTransparency || lowPower {
+        if useSolidFallback {
             content
                 .background(prominent ? tokens.accent : tokens.elevatedSurface, in: Capsule())
                 .overlay(
                     Capsule().strokeBorder(
-                        prominent ? tokens.secondaryAccent.opacity(0.65) : tokens.glassStroke,
-                        lineWidth: 0.9
+                        prominent ? tokens.secondaryAccent.opacity(highContrast ? 0.90 : 0.65) : tokens.glassStroke,
+                        lineWidth: highContrast ? 1.4 : 0.9
                     )
                 )
         } else {
@@ -256,34 +283,40 @@ private struct PrismGlassPillModifier: ViewModifier {
 
 private struct PrismGlassCircleButtonModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var themeEngine = PrismThemeEngine.shared
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(PrismThemeEngine.self) private var themeEngine
 
     let size: CGFloat
     let prominent: Bool
     let active: Bool
+    let interactive: Bool
 
     func body(content: Content) -> some View {
         let tokens = themeEngine.tokens
-        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let highContrast = colorSchemeContrast == .increased
+        let useSolidFallback = reduceTransparency || highContrast || themeEngine.isLowPowerModeEnabled
         let tintColor = prominent
             ? tokens.accent
-            : (active ? tokens.activePill.opacity(0.78) : tokens.glassTint.opacity(tokens.isLight ? 0.50 : 0.72))
+            : (active ? tokens.activePill.opacity(0.78) : tokens.glassTint.opacity(tokens.glassAlpha))
 
-        if reduceTransparency || lowPower {
+        if useSolidFallback {
             content
                 .frame(width: size, height: size)
                 .background(prominent ? tokens.accent : tokens.elevatedSurface, in: Circle())
                 .overlay(
                     Circle().strokeBorder(
-                        (prominent || active) ? tokens.accent.opacity(0.75) : tokens.glassStroke,
-                        lineWidth: 0.95
+                        (prominent || active) ? tokens.accent.opacity(highContrast ? 0.95 : 0.75) : tokens.glassStroke,
+                        lineWidth: highContrast ? 1.5 : 0.95
                     )
                 )
                 .contentShape(Circle())
         } else {
             content
                 .frame(width: size, height: size)
-                .glassEffect(.regular.tint(tintColor), in: .circle)
+                .glassEffect(
+                    interactive ? .regular.tint(tintColor).interactive() : .regular.tint(tintColor),
+                    in: .circle
+                )
                 .overlay(
                     Circle().strokeBorder(
                         (prominent || active) ? tokens.accent.opacity(0.75) : tokens.glassStroke,
@@ -301,18 +334,12 @@ private struct PrismGlassCircleButtonModifier: ViewModifier {
 }
 
 private struct PrismThemedScrollChromeModifier: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var themeEngine = PrismThemeEngine.shared
+    @Environment(PrismThemeEngine.self) private var themeEngine
 
     func body(content: Content) -> some View {
         let tokens = themeEngine.tokens
-        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         content
             .scrollContentBackground(.hidden)
-            .listRowBackground(
-                (reduceTransparency || lowPower) ? tokens.elevatedSurface : tokens.cardSurface
-            )
-            .listRowSeparatorTint(tokens.hairline)
             .background(PrismThemeBackdropView())
             .toolbarBackground(.hidden, for: .navigationBar)
             .preferredColorScheme(tokens.preferredColorScheme)
@@ -322,21 +349,22 @@ private struct PrismThemedScrollChromeModifier: ViewModifier {
 
 private struct PrismGlassListRowModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var themeEngine = PrismThemeEngine.shared
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(PrismThemeEngine.self) private var themeEngine
 
     func body(content: Content) -> some View {
         let tokens = themeEngine.tokens
-        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let useSolidFallback = reduceTransparency || colorSchemeContrast == .increased || themeEngine.isLowPowerModeEnabled
         content
             .listRowBackground(
-                (reduceTransparency || lowPower) ? tokens.elevatedSurface : tokens.cardSurface
+                useSolidFallback ? tokens.elevatedSurface : tokens.cardSurface
             )
             .listRowSeparatorTint(tokens.hairline)
     }
 }
 
 private struct PrismThemedSheetChromeModifier: ViewModifier {
-    @State private var themeEngine = PrismThemeEngine.shared
+    @Environment(PrismThemeEngine.self) private var themeEngine
 
     func body(content: Content) -> some View {
         let tokens = themeEngine.tokens
@@ -358,8 +386,13 @@ public extension View {
         modifier(PrismGlassPillModifier(prominent: prominent, interactive: interactive))
     }
 
-    func prismGlassCircleButton(size: CGFloat = 46, prominent: Bool = false, active: Bool = false) -> some View {
-        modifier(PrismGlassCircleButtonModifier(size: size, prominent: prominent, active: active))
+    func prismGlassCircleButton(
+        size: CGFloat = 46,
+        prominent: Bool = false,
+        active: Bool = false,
+        interactive: Bool = true
+    ) -> some View {
+        modifier(PrismGlassCircleButtonModifier(size: size, prominent: prominent, active: active, interactive: interactive))
     }
 
     func prismThemedScrollChrome() -> some View {
