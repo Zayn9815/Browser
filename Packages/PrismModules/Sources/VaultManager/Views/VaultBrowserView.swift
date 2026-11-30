@@ -249,12 +249,40 @@ public struct VaultBrowserView: View {
                 SecureField("4+ digits", text: $pinSetupInput)
                     .keyboardType(.numberPad)
                 Button("Save PIN") {
-                    _ = authService.configurePIN(pinSetupInput)
+                    let candidatePIN = pinSetupInput
                     pinSetupInput = ""
+                    Task { @MainActor in
+                        if !authService.isPrivateUnlocked {
+                            let ok = await authService.authenticate(reason: "Authenticate to configure your Private Vault PIN")
+                            guard ok else {
+                                errorBanner = authService.lastErrorMessage ?? "Authentication required to configure PIN."
+                                return
+                            }
+                        }
+                        if authService.configurePIN(candidatePIN) {
+                            showTemporaryStatus("Vault PIN saved.")
+                        } else {
+                            errorBanner = authService.lastErrorMessage ?? "Failed to save PIN."
+                        }
+                    }
                 }
                 if authService.hasConfiguredPIN {
                     Button("Remove PIN", role: .destructive) {
-                        authService.removeConfiguredPIN()
+                        pinSetupInput = ""
+                        Task { @MainActor in
+                            if !authService.isPrivateUnlocked {
+                                let ok = await authService.authenticate(reason: "Authenticate to remove your Private Vault PIN")
+                                guard ok else {
+                                    errorBanner = authService.lastErrorMessage ?? "Authentication required to remove PIN."
+                                    return
+                                }
+                            }
+                            if authService.removeConfiguredPIN() {
+                                showTemporaryStatus("Vault PIN removed.")
+                            } else {
+                                errorBanner = authService.lastErrorMessage ?? "Failed to remove PIN."
+                            }
+                        }
                     }
                 }
                 Button("Cancel", role: .cancel) { pinSetupInput = "" }
@@ -1032,7 +1060,7 @@ public struct VaultBrowserView: View {
             let destFolder = item.url.deletingLastPathComponent()
                 .appendingPathComponent(item.url.deletingPathExtension().lastPathComponent, isDirectory: true)
             let stream = try await fileService.extractArchive(at: item.url, destinationFolder: destFolder)
-            for await fraction in stream {
+            for try await fraction in stream {
                 archiveProgress = fraction
             }
             await reloadDirectory()
