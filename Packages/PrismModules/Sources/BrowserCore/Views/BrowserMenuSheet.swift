@@ -144,6 +144,26 @@ public struct BrowserMenuSheet: View {
                         }
                     }
 
+                    Button {
+                        store.presentSheet(.extensionsManager)
+                    } label: {
+                        HStack {
+                            Label("Extensions", systemImage: "puzzlepiece.extension.fill")
+                            Spacer()
+                            if store.activeExtensionCount > 0 {
+                                Text("\(store.activeExtensionCount) active")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(tokens.accent)
+                            }
+                        }
+                    }
+
+                    Button {
+                        store.presentSheet(.devToolsDrawer)
+                    } label: {
+                        Label("Web DevTools", systemImage: "wrench.and.screwdriver.fill")
+                    }
+
                     if let pageURL = store.activeTab.currentURL {
                         Button {
                             dismiss()

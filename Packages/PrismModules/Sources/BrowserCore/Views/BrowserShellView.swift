@@ -1,4 +1,5 @@
 import AdBlockEngine
+import ExtensionEngine
 import MediaInterceptor
 import ParallelDownloader
 import PrismCore
@@ -234,6 +235,66 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                 store.activeSheet = nil
                 store.navigate(to: linkURL)
             }
+            .prismThemedSheetChrome()
+
+        case .extensionsManager:
+            ExtensionsManagerSheet(
+                coordinator: store.extensionCoordinator,
+                activeTabGrants: store.activeTabGrants,
+                activeTabID: store.activeTabID,
+                activePageURL: store.activeTab.currentURL,
+                isIncognito: store.activeTab.isIncognito,
+                isDeveloperMode: store.settings.developerModeEnabled,
+                onSelectExtension: { extID in
+                    store.presentSheet(.extensionDetail(extID))
+                },
+                onOpenInstallReview: { packageURL in
+                    store.presentSheet(.extensionInstallReview(packageURL))
+                },
+                onOpenPopup: { extID in
+                    store.presentSheet(.extensionPopup(extID))
+                }
+            )
+
+        case .extensionDetail(let extID):
+            ExtensionDetailSheet(
+                coordinator: store.extensionCoordinator,
+                extensionID: extID,
+                isDeveloperMode: store.settings.developerModeEnabled,
+                onOpenCodeEditor: { targetID in
+                    store.presentSheet(.extensionCodeEditor(targetID))
+                },
+                onOpenPopup: { targetID in
+                    store.presentSheet(.extensionPopup(targetID))
+                }
+            )
+
+        case .extensionInstallReview(let packageURL):
+            ExtensionInstallReviewSheet(
+                coordinator: store.extensionCoordinator,
+                packageURL: packageURL
+            ) { installed in
+                store.showToast("Installed \(installed.name)")
+            }
+
+        case .extensionPopup(let extID):
+            ExtensionPopupSheet(
+                coordinator: store.extensionCoordinator,
+                extensionID: extID
+            )
+
+        case .devToolsDrawer:
+            DevToolsDrawerSheet(
+                store: store,
+                devToolsStore: store.devToolsStore
+            )
+            .prismThemedSheetChrome()
+
+        case .extensionCodeEditor(let extID):
+            ExtensionCodeEditorSheet(
+                coordinator: store.extensionCoordinator,
+                extensionID: extID
+            )
             .prismThemedSheetChrome()
         }
     }
