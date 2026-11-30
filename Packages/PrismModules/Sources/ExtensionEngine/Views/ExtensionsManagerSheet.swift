@@ -9,7 +9,8 @@ public struct ExtensionsManagerSheet: View {
     @State private var themeEngine = PrismThemeEngine.shared
 
     @State private var searchText = ""
-    @State private var showFileImporter = false
+    @State private var showArchiveImporter = false
+    @State private var showFolderImporter = false
     @State private var importErrorMessage: String?
 
     private let activeTabID: UUID
@@ -69,7 +70,7 @@ public struct ExtensionsManagerSheet: View {
                             systemImage: "puzzlepiece.extension",
                             description: Text(
                                 searchText.isEmpty
-                                    ? "Install a .user.js, .crx, or .prismext package from Files or Safari."
+                                    ? "Install a .zip, .user.js, .crx, .prismext package, or unpacked folder from Files."
                                     : "Try a different search term."
                             )
                         )
@@ -91,8 +92,18 @@ public struct ExtensionsManagerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showFileImporter = true
+                    Menu {
+                        Button {
+                            showArchiveImporter = true
+                        } label: {
+                            Label("From File or ZIP (.zip, .crx, .prismext, .js)", systemImage: "doc.zipper")
+                        }
+
+                        Button {
+                            showFolderImporter = true
+                        } label: {
+                            Label("From Unpacked Folder", systemImage: "folder")
+                        }
                     } label: {
                         Label("Install", systemImage: "plus")
                     }
@@ -102,19 +113,23 @@ public struct ExtensionsManagerSheet: View {
                         .fontWeight(.semibold)
                 }
             }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: [.data, .zip, .javaScript, .plainText],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first {
-                        onOpenInstallReview(url)
+            .background {
+                Color.clear
+                    .fileImporter(
+                        isPresented: $showArchiveImporter,
+                        allowedContentTypes: [.zip, .data, .javaScript, .plainText],
+                        allowsMultipleSelection: false
+                    ) { result in
+                        handleImportResult(result)
                     }
-                case .failure(let error):
-                    importErrorMessage = error.localizedDescription
-                }
+                Color.clear
+                    .fileImporter(
+                        isPresented: $showFolderImporter,
+                        allowedContentTypes: [.folder],
+                        allowsMultipleSelection: false
+                    ) { result in
+                        handleImportResult(result)
+                    }
             }
             .alert(
                 "Import Error",
@@ -225,6 +240,17 @@ public struct ExtensionsManagerSheet: View {
                 set: { coordinator.setEnabled($0, for: ext.id) }
             ))
             .labelsHidden()
+        }
+    }
+
+    private func handleImportResult(_ result: Result<[URL], any Error>) {
+        switch result {
+        case .success(let urls):
+            if let url = urls.first {
+                onOpenInstallReview(url)
+            }
+        case .failure(let error):
+            importErrorMessage = error.localizedDescription
         }
     }
 }

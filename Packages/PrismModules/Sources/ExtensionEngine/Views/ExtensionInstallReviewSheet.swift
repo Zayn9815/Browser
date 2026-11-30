@@ -29,8 +29,13 @@ public struct ExtensionInstallReviewSheet: View {
     }
 
     private var packageKindLabel: String {
+        if packageURL.hasDirectoryPath || (try? packageURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            return "Unpacked Extension Folder"
+        }
         let lower = packageURL.lastPathComponent.lowercased()
+        if lower.hasSuffix(".zip") { return "ZIP Archive (.zip)" }
         if lower.hasSuffix(".user.js") { return "Userscript (.user.js)" }
+        if lower.hasSuffix(".user.css") { return "User Style (.user.css)" }
         if lower.hasSuffix(".crx") { return "Chrome Extension (.crx)" }
         if lower.hasSuffix(".prismext") { return "PrismDM Extension (.prismext)" }
         return packageURL.isFileURL ? "Extension Package" : "Remote Extension URL"
@@ -136,6 +141,12 @@ public struct ExtensionInstallReviewSheet: View {
         isInstalling = true
         installError = nil
         Task { @MainActor in
+            let didStartAccess = packageURL.startAccessingSecurityScopedResource()
+            defer {
+                if didStartAccess {
+                    packageURL.stopAccessingSecurityScopedResource()
+                }
+            }
             do {
                 let installed = try await coordinator.install(from: packageURL)
                 coordinator.setHostAccessMode(hostAccessMode, for: installed.id)

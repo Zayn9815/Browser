@@ -39,6 +39,13 @@ public actor ExtensionPackageInstaller {
     }
 
     public func installPackage(at sourceURL: URL) async throws -> InstalledExtension {
+        let didStartAccess = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccess {
+                sourceURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
         let fm = FileManager.default
         var isDirectory: ObjCBool = false
         guard fm.fileExists(atPath: sourceURL.path, isDirectory: &isDirectory) else {
@@ -248,7 +255,8 @@ public actor ExtensionPackageInstaller {
 
         var count = 0
         var totalBytes: UInt64 = 0
-        let rootPath = resolvedRoot.standardizedFileURL.path
+        let resolvedCanonicalRoot = resolvedRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let rootPath = resolvedCanonicalRoot.path
         let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
 
         while let itemURL = enumerator.nextObject() as? URL {
@@ -262,7 +270,7 @@ public actor ExtensionPackageInstaller {
                 try? fm.removeItem(at: finalDir)
                 throw ExtensionEngineError.symlinkNotAllowed(itemURL.lastPathComponent)
             }
-            let itemPath = itemURL.standardizedFileURL.path
+            let itemPath = itemURL.standardizedFileURL.resolvingSymlinksInPath().path
             guard itemPath.hasPrefix(rootPrefix) else { continue }
             let relative = String(itemPath.dropFirst(rootPrefix.count))
             let destURL = finalDir.appendingPathComponent(relative, isDirectory: values.isDirectory == true)
@@ -414,12 +422,32 @@ public actor ExtensionPackageInstaller {
         if fm.fileExists(atPath: directory.appendingPathComponent("manifest.json").path) {
             return directory
         }
-        if let children = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]),
-           children.count == 1,
-           let singleChild = children.first,
-           fm.fileExists(atPath: singleChild.appendingPathComponent("manifest.json").path) {
-            return singleChild
+
+        var queue: [(url: URL, depth: Int)] = [(directory, 0)]
+        while !queue.isEmpty {
+            let (current, depth) = queue.removeFirst()
+            guard depth < 3 else { continue }
+            guard let children = try? fm.contentsOfDirectory(
+                at: current,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                continue
+            }
+
+            let subdirs = children.filter { url in
+                guard url.lastPathComponent != "__MACOSX" else { return false }
+                return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            }
+
+            for subdir in subdirs {
+                if fm.fileExists(atPath: subdir.appendingPathComponent("manifest.json").path) {
+                    return subdir
+                }
+                queue.append((subdir, depth + 1))
+            }
         }
+
         return directory
     }
 
