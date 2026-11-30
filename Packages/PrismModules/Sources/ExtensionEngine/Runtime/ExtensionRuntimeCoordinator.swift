@@ -19,8 +19,16 @@ public final class ExtensionRuntimeCoordinator {
     public let replyHandler: WeakExtensionReplyHandler
     public let backgroundHost: ExtensionBackgroundHost
 
+    /// Invoked whenever the set of installed/enabled extensions or their permissions changes.
+    /// `shouldReloadActiveTab` indicates whether live tabs should reload so changes take effect immediately.
+    public var onExtensionsDidChange: (@MainActor (_ shouldReloadActiveTab: Bool) -> Void)?
+
+    /// Invoked when `chrome.storage` mutates so all live tabs can receive `chrome.storage.onChanged`.
+    public var onStorageChangedBroadcast: (@MainActor (_ extensionID: String, _ area: String, _ changesJSON: String) -> Void)?
+
     private var compiledDNRLists: [String: WKContentRuleList] = [:]
     private var attachedControllers: [ObjectIdentifier: WeakControllerRef] = [:]
+    private var hasCompletedInitialLoad = false
 
     private struct WeakControllerRef {
         weak var controller: WKUserContentController?
@@ -43,13 +51,25 @@ public final class ExtensionRuntimeCoordinator {
 
         self.messageBus.onRuntimeMessage = { [weak self] extensionID, payload in
             guard let self,
-                  let ext = self.installedExtensions.first(where: { $0.id == extensionID }),
-                  let data = try? JSONSerialization.data(withJSONObject: payload),
-                  let json = String(data: data, encoding: .utf8)
+                  let ext = self.installedExtensions.first(where: { $0.id == extensionID })
             else {
                 return nil
             }
+            let json = Self.serializeJSONFragment(payload)
             return await self.backgroundHost.dispatchRuntimeMessage(to: ext, payloadJSON: json)
+        }
+
+        self.messageBus.onStorageChanged = { [weak self] extensionID, area, changes in
+            guard let self else { return }
+            var dict: [String: [String: Any]] = [:]
+            for (key, change) in changes {
+                var entry: [String: Any] = [:]
+                if let oldVal = change.oldValue { entry["oldValue"] = oldVal.foundationObject }
+                if let newVal = change.newValue { entry["newValue"] = newVal.foundationObject }
+                dict[key] = entry
+            }
+            let json = Self.serializeJSONFragment(dict)
+            self.onStorageChangedBroadcast?(extensionID, area.rawValue, json)
         }
     }
 
@@ -59,10 +79,14 @@ public final class ExtensionRuntimeCoordinator {
 
     public func loadExtensions() async {
         do {
+            let previous = installedExtensions
             let loaded = try await registryStore.loadAll()
             installedExtensions = loaded
             await recompileEnabledDNRRuleLists()
-            reapplyToAllControllers()
+            let isFirstLoadWithExtensions = !hasCompletedInitialLoad && loaded.contains(where: \.isEnabled)
+            hasCompletedInitialLoad = true
+            let didChange = previous != loaded
+            reapplyToAllControllers(shouldReloadActiveTab: isFirstLoadWithExtensions || didChange)
         } catch {
             lastErrorMessage = error.localizedDescription
         }
@@ -84,7 +108,7 @@ public final class ExtensionRuntimeCoordinator {
             }
         }
         installedExtensions = try await registryStore.loadAll()
-        reapplyToAllControllers()
+        reapplyToAllControllers(shouldReloadActiveTab: true)
         return record
     }
 
@@ -105,7 +129,7 @@ public final class ExtensionRuntimeCoordinator {
             }
         }
         installedExtensions = try await registryStore.loadAll()
-        reapplyToAllControllers()
+        reapplyToAllControllers(shouldReloadActiveTab: true)
     }
 
     public func uninstall(extensionID: String) async throws {
@@ -120,7 +144,7 @@ public final class ExtensionRuntimeCoordinator {
         try? await storageStore.deleteAllStorage(forExtensionID: extensionID)
         try await registryStore.remove(id: extensionID)
         installedExtensions = try await registryStore.loadAll()
-        reapplyToAllControllers()
+        reapplyToAllControllers(shouldReloadActiveTab: true)
     }
 
     // MARK: - View & BrowserCore Bridge Methods
@@ -148,7 +172,7 @@ public final class ExtensionRuntimeCoordinator {
             do {
                 _ = try await self.registryStore.setAllowInIncognito(allow, id: extensionID)
                 self.installedExtensions = try await self.registryStore.loadAll()
-                self.reapplyToAllControllers()
+                self.reapplyToAllControllers(shouldReloadActiveTab: true)
             } catch {
                 self.lastErrorMessage = error.localizedDescription
             }
@@ -164,7 +188,7 @@ public final class ExtensionRuntimeCoordinator {
             do {
                 _ = try await self.registryStore.setHostAccessMode(mode, id: extensionID)
                 self.installedExtensions = try await self.registryStore.loadAll()
-                self.reapplyToAllControllers()
+                self.reapplyToAllControllers(shouldReloadActiveTab: true)
             } catch {
                 self.lastErrorMessage = error.localizedDescription
             }
@@ -219,6 +243,29 @@ public final class ExtensionRuntimeCoordinator {
         await loadExtensions()
     }
 
+    /// Configures a `WKWebViewConfiguration` for an extension popup page (`prism-ext://<id>/popup.html`)
+    /// so `chrome.storage`, `chrome.tabs`, `chrome.runtime`, and `chrome.scripting` work inside popups.
+    public func configurePopupWebViewConfiguration(_ config: WKWebViewConfiguration, for extensionID: String) {
+        config.setURLSchemeHandler(schemeHandler, forURLScheme: ExtensionSchemeHandler.scheme)
+        let controller = config.userContentController
+        let world = WKContentWorld.page
+        controller.removeScriptMessageHandler(forName: ExtensionMessageBus.handlerName, contentWorld: world)
+        controller.addScriptMessageHandler(replyHandler, contentWorld: world, name: ExtensionMessageBus.handlerName)
+
+        if let bridgeTemplate = Self.loadBundledScript(named: "PrismWebExtBridge") {
+            let ext = installedExtensions.first(where: { $0.id == extensionID })
+            let manifestJSON = ext.flatMap(Self.serializedManifestJSON(for:)) ?? "{}"
+            let wrappedBridge = """
+            window.__PRISM_EXTENSION_ID__ = \(Self.jsStringLiteral(extensionID));
+            window.__PRISM_EXTENSION_MANIFEST__ = \(manifestJSON);
+            \(bridgeTemplate)
+            """
+            controller.addUserScript(
+                WKUserScript(source: wrappedBridge, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
+            )
+        }
+    }
+
     public func applyUserScripts(
         to controller: WKUserContentController,
         tabID: UUID,
@@ -230,16 +277,26 @@ public final class ExtensionRuntimeCoordinator {
         let key = ObjectIdentifier(controller)
         attachedControllers[key] = WeakControllerRef(controller: controller)
 
-        let eligible: [InstalledExtension]
-        if let url {
-            eligible = activeExtensions(
-                for: tabID,
-                url: url,
-                isIncognito: isIncognito,
-                activeTabGrants: activeTabGrants
-            )
-        } else {
-            eligible = installedExtensions.filter { $0.isEnabled && (!isIncognito || $0.allowInIncognito) }
+        // Clean stale extension message handlers across known extension worlds without touching .page/.defaultClient
+        for ext in installedExtensions {
+            let world = Self.contentWorld(for: ext.id)
+            controller.removeScriptMessageHandler(forName: ExtensionMessageBus.handlerName, contentWorld: world)
+        }
+
+        // Inject ALL enabled extensions permitted for this tab's incognito mode.
+        // Do NOT filter out extensions by provisional `url` here (which is `nil` on Start Page or stale during redirects).
+        // Instead, each injected script carries a runtime JS URL matcher + ExtensionInjectionGate guard so
+        // Start Page -> navigation, HTTP redirects, and SPA navigations always execute matching extensions.
+        let eligible = installedExtensions.filter { ext in
+            guard ext.isEnabled else { return false }
+            guard !isIncognito || ext.allowInIncognito else { return false }
+            if ext.hostAccessMode == .onClick {
+                if let url {
+                    return activeTabGrants.hasGrant(extensionID: ext.id, tabID: tabID, url: url)
+                }
+                return activeTabGrants.activeGrants.contains { $0.extensionID == ext.id && $0.tabID == tabID }
+            }
+            return true
         }
 
         let bridgeTemplate = Self.loadBundledScript(named: "PrismWebExtBridge")
@@ -254,13 +311,41 @@ public final class ExtensionRuntimeCoordinator {
                 controller.add(list)
             }
 
+            let allowedOrigins: [String]
+            if ext.hostAccessMode == .onClick {
+                allowedOrigins = activeTabGrants.activeGrants
+                    .filter { $0.extensionID == ext.id && $0.tabID == tabID }
+                    .map(\.origin)
+            } else {
+                allowedOrigins = []
+            }
+
             switch ext.kind {
             case .webExtension:
-                injectWebExtension(ext, into: controller, world: world, bridgeTemplate: bridgeTemplate, styleInjectorTemplate: styleInjectorTemplate)
+                injectWebExtension(
+                    ext,
+                    into: controller,
+                    world: world,
+                    bridgeTemplate: bridgeTemplate,
+                    styleInjectorTemplate: styleInjectorTemplate,
+                    allowedOrigins: allowedOrigins
+                )
             case .userScript:
-                injectUserScript(ext, into: controller, world: world, bridgeTemplate: bridgeTemplate)
+                injectUserScript(
+                    ext,
+                    into: controller,
+                    world: world,
+                    bridgeTemplate: bridgeTemplate,
+                    allowedOrigins: allowedOrigins
+                )
             case .userStyle:
-                injectUserStyle(ext, into: controller, world: world, styleInjectorTemplate: styleInjectorTemplate)
+                injectUserStyle(
+                    ext,
+                    into: controller,
+                    world: world,
+                    styleInjectorTemplate: styleInjectorTemplate,
+                    allowedOrigins: allowedOrigins
+                )
             }
         }
     }
@@ -292,15 +377,17 @@ public final class ExtensionRuntimeCoordinator {
     public func detach(from userContentController: WKUserContentController) {
         let key = ObjectIdentifier(userContentController)
         attachedControllers.removeValue(forKey: key)
-        userContentController.removeAllScriptMessageHandlers()
-        userContentController.removeAllUserScripts()
+        removeAllScriptMessageHandlers(from: userContentController)
         for list in compiledDNRLists.values {
             userContentController.remove(list)
         }
     }
 
     public func applyAllEnabledExtensions(to controller: WKUserContentController) {
-        controller.removeAllScriptMessageHandlers()
+        for ext in installedExtensions {
+            let world = Self.contentWorld(for: ext.id)
+            controller.removeScriptMessageHandler(forName: ExtensionMessageBus.handlerName, contentWorld: world)
+        }
         controller.removeAllUserScripts()
         for list in compiledDNRLists.values {
             controller.remove(list)
@@ -319,11 +406,30 @@ public final class ExtensionRuntimeCoordinator {
 
             switch ext.kind {
             case .webExtension:
-                injectWebExtension(ext, into: controller, world: world, bridgeTemplate: bridgeTemplate, styleInjectorTemplate: styleInjectorTemplate)
+                injectWebExtension(
+                    ext,
+                    into: controller,
+                    world: world,
+                    bridgeTemplate: bridgeTemplate,
+                    styleInjectorTemplate: styleInjectorTemplate,
+                    allowedOrigins: []
+                )
             case .userScript:
-                injectUserScript(ext, into: controller, world: world, bridgeTemplate: bridgeTemplate)
+                injectUserScript(
+                    ext,
+                    into: controller,
+                    world: world,
+                    bridgeTemplate: bridgeTemplate,
+                    allowedOrigins: []
+                )
             case .userStyle:
-                injectUserStyle(ext, into: controller, world: world, styleInjectorTemplate: styleInjectorTemplate)
+                injectUserStyle(
+                    ext,
+                    into: controller,
+                    world: world,
+                    styleInjectorTemplate: styleInjectorTemplate,
+                    allowedOrigins: []
+                )
             }
         }
     }
@@ -335,7 +441,8 @@ public final class ExtensionRuntimeCoordinator {
         into controller: WKUserContentController,
         world: WKContentWorld,
         bridgeTemplate: String?,
-        styleInjectorTemplate: String?
+        styleInjectorTemplate: String?,
+        allowedOrigins: [String]
     ) {
         guard let manifest = ext.manifest,
               let contentScripts = manifest.contentScripts,
@@ -346,7 +453,12 @@ public final class ExtensionRuntimeCoordinator {
 
         let rootURL = URL(fileURLWithPath: ext.rootDirectoryPath, isDirectory: true)
         if let bridgeTemplate {
-            let wrappedBridge = "window.__PRISM_EXTENSION_ID__ = \(Self.jsStringLiteral(ext.id));\n\(bridgeTemplate)"
+            let manifestJSON = Self.serializedManifestJSON(for: ext) ?? "{}"
+            let wrappedBridge = """
+            window.__PRISM_EXTENSION_ID__ = \(Self.jsStringLiteral(ext.id));
+            window.__PRISM_EXTENSION_MANIFEST__ = \(manifestJSON);
+            \(bridgeTemplate)
+            """
             controller.addUserScript(
                 WKUserScript(source: wrappedBridge, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
             )
@@ -355,11 +467,13 @@ public final class ExtensionRuntimeCoordinator {
         for cs in contentScripts {
             let injectionTime: WKUserScriptInjectionTime = (cs.resolvedRunAt == .documentStart) ? .atDocumentStart : .atDocumentEnd
             let mainFrameOnly = !(cs.allFrames ?? false)
+            let targetWorld: WKContentWorld = (cs.world?.uppercased() == "MAIN") ? .page : world
 
             if let cssFiles = cs.css, !cssFiles.isEmpty, let styleInjectorTemplate {
                 var combinedCSS = ""
                 for cssPath in cssFiles {
-                    let clean = cssPath.hasPrefix("/") ? String(cssPath.dropFirst()) : cssPath
+                    let clean = Self.normalizeRelativePath(cssPath)
+                    guard !clean.isEmpty, !clean.contains("..") else { continue }
                     if let css = try? String(contentsOf: rootURL.appendingPathComponent(clean), encoding: .utf8) {
                         combinedCSS += css + "\n"
                     }
@@ -368,7 +482,10 @@ public final class ExtensionRuntimeCoordinator {
                     let guarded = Self.wrapWithURLMatcher(
                         code: "\(styleInjectorTemplate)\nwindow.__prismInjectUserStyle(\(Self.jsStringLiteral(ext.id)), \(Self.jsStringLiteral(combinedCSS)));",
                         matches: cs.matches,
-                        excludeMatches: cs.excludeMatches ?? []
+                        excludeMatches: cs.excludeMatches ?? [],
+                        includeGlobs: cs.includeGlobs ?? [],
+                        excludeGlobs: cs.excludeGlobs ?? [],
+                        allowedOrigins: allowedOrigins
                     )
                     controller.addUserScript(
                         WKUserScript(source: guarded, injectionTime: .atDocumentStart, forMainFrameOnly: mainFrameOnly, in: world)
@@ -379,7 +496,8 @@ public final class ExtensionRuntimeCoordinator {
             if let jsFiles = cs.js, !jsFiles.isEmpty {
                 var combinedJS = ""
                 for jsPath in jsFiles {
-                    let clean = jsPath.hasPrefix("/") ? String(jsPath.dropFirst()) : jsPath
+                    let clean = Self.normalizeRelativePath(jsPath)
+                    guard !clean.isEmpty, !clean.contains("..") else { continue }
                     if let js = try? String(contentsOf: rootURL.appendingPathComponent(clean), encoding: .utf8) {
                         combinedJS += js + "\n"
                     }
@@ -388,10 +506,13 @@ public final class ExtensionRuntimeCoordinator {
                     let guarded = Self.wrapWithURLMatcher(
                         code: combinedJS,
                         matches: cs.matches,
-                        excludeMatches: cs.excludeMatches ?? []
+                        excludeMatches: cs.excludeMatches ?? [],
+                        includeGlobs: cs.includeGlobs ?? [],
+                        excludeGlobs: cs.excludeGlobs ?? [],
+                        allowedOrigins: allowedOrigins
                     )
                     controller.addUserScript(
-                        WKUserScript(source: guarded, injectionTime: injectionTime, forMainFrameOnly: mainFrameOnly, in: world)
+                        WKUserScript(source: guarded, injectionTime: injectionTime, forMainFrameOnly: mainFrameOnly, in: targetWorld)
                     )
                 }
             }
@@ -402,16 +523,37 @@ public final class ExtensionRuntimeCoordinator {
         _ ext: InstalledExtension,
         into controller: WKUserContentController,
         world: WKContentWorld,
-        bridgeTemplate: String?
+        bridgeTemplate: String?,
+        allowedOrigins: [String]
     ) {
         guard let meta = ext.userScript else { return }
         let rootURL = URL(fileURLWithPath: ext.rootDirectoryPath, isDirectory: true)
-        guard let scriptSource = try? String(contentsOf: rootURL.appendingPathComponent(meta.scriptFileName), encoding: .utf8) else {
+        let cleanScriptName = Self.normalizeRelativePath(meta.scriptFileName)
+        guard let scriptSource = try? String(contentsOf: rootURL.appendingPathComponent(cleanScriptName), encoding: .utf8) else {
             return
         }
 
         if let bridgeTemplate {
-            let wrappedBridge = "window.__PRISM_EXTENSION_ID__ = \(Self.jsStringLiteral(ext.id));\n\(bridgeTemplate)"
+            let gmInfoDict: [String: Any] = [
+                "scriptHandler": "PrismDM",
+                "version": "1.0.0",
+                "script": [
+                    "name": meta.name,
+                    "version": meta.version,
+                    "namespace": meta.namespace ?? "",
+                    "description": meta.description ?? "",
+                    "matches": meta.matches,
+                    "includes": meta.includes,
+                    "excludes": meta.excludes,
+                    "grant": meta.grants,
+                ],
+            ]
+            let gmInfoJSON = Self.serializeJSONFragment(gmInfoDict)
+            let wrappedBridge = """
+            window.__PRISM_EXTENSION_ID__ = \(Self.jsStringLiteral(ext.id));
+            window.__PRISM_GM_INFO__ = \(gmInfoJSON);
+            \(bridgeTemplate)
+            """
             controller.addUserScript(
                 WKUserScript(source: wrappedBridge, injectionTime: .atDocumentStart, forMainFrameOnly: meta.noFrames, in: world)
             )
@@ -419,16 +561,25 @@ public final class ExtensionRuntimeCoordinator {
 
         var fullSource = ""
         for req in meta.requires {
-            if let local = req.localFileName,
-               let reqCode = try? String(contentsOf: rootURL.appendingPathComponent(local), encoding: .utf8) {
-                fullSource += reqCode + "\n"
+            if let local = req.localFileName {
+                let cleanLocal = Self.normalizeRelativePath(local)
+                if let reqCode = try? String(contentsOf: rootURL.appendingPathComponent(cleanLocal), encoding: .utf8) {
+                    fullSource += reqCode + "\n"
+                }
             }
         }
         fullSource += scriptSource
 
         let patterns = meta.matches + meta.includes
         let excludes = meta.excludeMatches + meta.excludes
-        let guarded = Self.wrapWithURLMatcher(code: fullSource, matches: patterns, excludeMatches: excludes)
+        let guarded = Self.wrapWithURLMatcher(
+            code: fullSource,
+            matches: patterns,
+            excludeMatches: excludes,
+            includeGlobs: [],
+            excludeGlobs: [],
+            allowedOrigins: allowedOrigins
+        )
         let injectionTime: WKUserScriptInjectionTime = (meta.runAt == .documentStart) ? .atDocumentStart : .atDocumentEnd
 
         controller.addUserScript(
@@ -440,19 +591,28 @@ public final class ExtensionRuntimeCoordinator {
         _ ext: InstalledExtension,
         into controller: WKUserContentController,
         world: WKContentWorld,
-        styleInjectorTemplate: String?
+        styleInjectorTemplate: String?,
+        allowedOrigins: [String]
     ) {
         guard let meta = ext.userStyle, let styleInjectorTemplate else { return }
         for (idx, section) in meta.sections.enumerated() {
             let conditionJS = Self.userStyleConditionJS(section: section)
-            let code = """
+            let body = """
             \(styleInjectorTemplate)
             if (\(conditionJS)) {
                 window.__prismInjectUserStyle(\(Self.jsStringLiteral("\(ext.id)_\(idx)")), \(Self.jsStringLiteral(section.css)));
             }
             """
+            let guarded = Self.wrapWithURLMatcher(
+                code: body,
+                matches: ["<all_urls>"],
+                excludeMatches: [],
+                includeGlobs: [],
+                excludeGlobs: [],
+                allowedOrigins: allowedOrigins
+            )
             controller.addUserScript(
-                WKUserScript(source: code, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
+                WKUserScript(source: guarded, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
             )
         }
     }
@@ -474,8 +634,14 @@ public final class ExtensionRuntimeCoordinator {
         }
     }
 
-    private func reapplyToAllControllers() {
+    private func reapplyToAllControllers(shouldReloadActiveTab: Bool = false) {
         attachedControllers = attachedControllers.filter { $0.value.controller != nil }
+        if let onExtensionsDidChange {
+            // Let BrowserStore / WebViewLRUPool cleanly rebuild all live WebViews while preserving
+            // built-in browser scripts (DarkMode, YouTubeAdShield, TrackerShield, MediaInterceptor).
+            onExtensionsDidChange(shouldReloadActiveTab)
+            return
+        }
         for ref in attachedControllers.values {
             if let controller = ref.controller {
                 applyAllEnabledExtensions(to: controller)
@@ -490,6 +656,47 @@ public final class ExtensionRuntimeCoordinator {
         return try? String(contentsOf: url, encoding: .utf8)
     }
 
+    private static func normalizeRelativePath(_ rawPath: String) -> String {
+        var cleaned = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\", with: "/")
+        while cleaned.hasPrefix("./") {
+            cleaned = String(cleaned.dropFirst(2))
+        }
+        while cleaned.hasPrefix("/") {
+            cleaned = String(cleaned.dropFirst())
+        }
+        return cleaned
+    }
+
+    private static func serializedManifestJSON(for ext: InstalledExtension) -> String? {
+        if let manifest = ext.manifest,
+           let data = try? JSONEncoder().encode(manifest),
+           let str = String(data: data, encoding: .utf8) {
+            return str
+        }
+        let fallback: [String: Any] = [
+            "manifest_version": 3,
+            "name": ext.name,
+            "version": ext.version,
+            "description": ext.description,
+        ]
+        return serializeJSONFragment(fallback)
+    }
+
+    private static func serializeJSONFragment(_ value: Any) -> String {
+        if JSONSerialization.isValidJSONObject(value),
+           let data = try? JSONSerialization.data(withJSONObject: value),
+           let str = String(data: data, encoding: .utf8) {
+            return str
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: [value]),
+           let str = String(data: data, encoding: .utf8),
+           str.count >= 2 {
+            return String(str.dropFirst().dropLast())
+        }
+        return "null"
+    }
+
     private static func jsStringLiteral(_ value: String) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: [value]),
               let json = String(data: data, encoding: .utf8),
@@ -500,24 +707,85 @@ public final class ExtensionRuntimeCoordinator {
         return String(json.dropFirst().dropLast())
     }
 
-    private static func wrapWithURLMatcher(code: String, matches: [String], excludeMatches: [String]) -> String {
+    private static func wrapWithURLMatcher(
+        code: String,
+        matches: [String],
+        excludeMatches: [String],
+        includeGlobs: [String] = [],
+        excludeGlobs: [String] = [],
+        allowedOrigins: [String] = []
+    ) -> String {
         let matchesJSON = (try? String(data: JSONEncoder().encode(matches), encoding: .utf8)) ?? "[]"
         let excludesJSON = (try? String(data: JSONEncoder().encode(excludeMatches), encoding: .utf8)) ?? "[]"
+        let includeGlobsJSON = (try? String(data: JSONEncoder().encode(includeGlobs), encoding: .utf8)) ?? "[]"
+        let excludeGlobsJSON = (try? String(data: JSONEncoder().encode(excludeGlobs), encoding: .utf8)) ?? "[]"
+        let allowedOriginsJSON = (try? String(data: JSONEncoder().encode(allowedOrigins), encoding: .utf8)) ?? "[]"
+        let protectedHostsJSON = (try? String(data: JSONEncoder().encode(Array(ExtensionInjectionGate.protectedAuthHosts)), encoding: .utf8)) ?? "[]"
+
         return """
         (function() {
+            const __loc = window.location;
+            const __href = String((__loc && __loc.href) || "");
+            const __proto = String((__loc && __loc.protocol) || "").toLowerCase();
+            const __host = String((__loc && __loc.hostname) || "").toLowerCase();
+            const __origin = String((__loc && __loc.origin) || "").toLowerCase();
+            const __pathAndSearch = (String((__loc && __loc.pathname) || "/") || "/") + String((__loc && __loc.search) || "");
+
+            // Fail-closed ExtensionInjectionGate enforcement at runtime
+            if ((__proto !== "http:" && __proto !== "https:") || !__host) return;
+            const __protectedHosts = \(protectedHostsJSON);
+            if (__protectedHosts.some(function(h) { return __host === h || __host.endsWith("." + h); })) return;
+
+            const __allowedOrigins = \(allowedOriginsJSON);
+            if (__allowedOrigins.length > 0 && !__allowedOrigins.includes(__origin)) return;
+
             const __matches = \(matchesJSON);
             const __excludes = \(excludesJSON);
-            const __href = String(window.location && window.location.href || "");
-            function __globMatch(pattern, url) {
+            const __includeGlobs = \(includeGlobsJSON);
+            const __excludeGlobs = \(excludeGlobsJSON);
+
+            function __escapeRegex(s) {
+                return s.replace(/[.+?^${}()|[\\]\\\\]/g, "\\\\$&");
+            }
+            function __simpleGlob(pattern, text) {
+                if (pattern === "*" || pattern === "/*") return true;
+                const reStr = "^" + __escapeRegex(pattern).replace(/\\\\\\*/g, ".*").replace(/\\*/g, ".*").replace(/\\\\\\?/g, ".") + "$";
+                try { return new RegExp(reStr, "i").test(text); } catch (_) { return false; }
+            }
+            function __matchPattern(rawPattern) {
+                const pattern = String(rawPattern || "").trim();
+                if (!pattern) return false;
                 if (pattern === "<all_urls>" || pattern === "*") return true;
                 if (pattern.startsWith("/") && pattern.endsWith("/") && pattern.length >= 2) {
-                    try { return new RegExp(pattern.slice(1, -1), "i").test(url); } catch (_) { return false; }
+                    try { return new RegExp(pattern.slice(1, -1), "i").test(__href); } catch (_) { return false; }
                 }
-                const escaped = pattern.replace(/[.+?^${}()|[\\]\\\\]/g, "\\\\$&").replace(/\\*/g, ".*");
-                try { return new RegExp("^" + escaped + "$", "i").test(url); } catch (_) { return false; }
+                const sepIdx = pattern.indexOf("://");
+                if (sepIdx === -1) {
+                    return __simpleGlob(pattern, __href);
+                }
+                const schemePat = pattern.slice(0, sepIdx).toLowerCase();
+                if (schemePat !== "*" && (schemePat + ":") !== __proto) return false;
+                const rest = pattern.slice(sepIdx + 3);
+                const slashIdx = rest.indexOf("/");
+                const hostPat = (slashIdx === -1 ? rest : rest.slice(0, slashIdx)).toLowerCase();
+                const pathPat = slashIdx === -1 ? "/*" : rest.slice(slashIdx);
+
+                if (hostPat !== "*") {
+                    if (hostPat.startsWith("*.")) {
+                        const base = hostPat.slice(2);
+                        if (__host !== base && !__host.endsWith("." + base)) return false;
+                    } else if (__host !== hostPat) {
+                        return false;
+                    }
+                }
+                return __simpleGlob(pathPat, __pathAndSearch);
             }
-            if (__excludes.some(p => __globMatch(p, __href))) return;
-            if (__matches.length > 0 && !__matches.some(p => __globMatch(p, __href))) return;
+
+            if (__excludes.some(__matchPattern)) return;
+            if (__excludeGlobs.some(function(g) { return __simpleGlob(g, __href); })) return;
+            if (__matches.length > 0 && !__matches.some(__matchPattern)) return;
+            if (__includeGlobs.length > 0 && !__includeGlobs.some(function(g) { return __simpleGlob(g, __href); })) return;
+
             \(code)
         })();
         """
