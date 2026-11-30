@@ -82,6 +82,13 @@ public struct PrismDMApp: App {
                 if newPhase == .background {
                     browserStore.handleSceneBackgrounded(isBackgroundAudioActive: audioCenter.isPlaying)
                     browserStore.authService.lock()
+                    browserStore.revokeIncognitoExtensionGrants()
+                } else if newPhase == .active {
+                    if browserStore.settings.developerModeEnabled {
+                        Task { @MainActor in
+                            await browserStore.syncUnpackedExtensionsIfNeeded()
+                        }
+                    }
                 }
             }
         }

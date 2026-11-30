@@ -73,6 +73,8 @@ targets:
       - package: PrismModules
         product: AdBlockEngine
       - package: PrismModules
+        product: ExtensionEngine
+      - package: PrismModules
         product: VaultManager
       - sdk: VideoToolbox.framework
       - sdk: AudioToolbox.framework
@@ -89,6 +91,7 @@ targets:
       - sdk: PhotosUI.framework
       - sdk: Translation.framework
       - sdk: JavaScriptCore.framework
+      - sdk: UniformTypeIdentifiers.framework
     postBuildScripts:
       - name: Install Python for yt-dlp
         script: '"${SRCROOT}/scripts/install_ytdlp_python.sh"'

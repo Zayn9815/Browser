@@ -297,6 +297,9 @@ public struct RootShellCoordinatorView: View {
             let action = (url.host ?? "").lowercased()
             if action == "download" {
                 pendingExternalDownloadURL = parsed
+            } else if action == "install-extension" {
+                selectedTab = .browser
+                browserStore.presentSheet(.extensionInstallReview(parsed))
             } else {
                 selectedTab = .browser
                 browserStore.createTab(url: parsed, isIncognito: false, activate: true)
@@ -304,8 +307,39 @@ public struct RootShellCoordinatorView: View {
         }
     }
 
+    private func isExtensionPackageURL(_ fileURL: URL) -> Bool {
+        let lowerName = fileURL.lastPathComponent.lowercased()
+        return lowerName.hasSuffix(".user.js")
+            || lowerName.hasSuffix(".crx")
+            || lowerName.hasSuffix(".prismext")
+    }
+
+    private func stageExtensionPackageForReview(from fileURL: URL) -> URL? {
+        let fm = FileManager.default
+        let stagingDir = fm.temporaryDirectory.appendingPathComponent("ExtensionInstallStaging", isDirectory: true)
+        try? fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        let stagedURL = stagingDir.appendingPathComponent("\(UUID().uuidString)-\(fileURL.lastPathComponent)")
+        do {
+            if fm.fileExists(atPath: stagedURL.path) {
+                try fm.removeItem(at: stagedURL)
+            }
+            try fm.copyItem(at: fileURL, to: stagedURL)
+            return stagedURL
+        } catch {
+            return nil
+        }
+    }
+
     private func handleIncomingDocumentURL(_ fileURL: URL) {
         let accessed = fileURL.startAccessingSecurityScopedResource()
+        if isExtensionPackageURL(fileURL) {
+            let stagedURL = stageExtensionPackageForReview(from: fileURL) ?? fileURL
+            if accessed { fileURL.stopAccessingSecurityScopedResource() }
+            selectedTab = .browser
+            browserStore.presentSheet(.extensionInstallReview(stagedURL))
+            return
+        }
+
         let kind = VaultMediaKind.infer(fromFileExtension: fileURL.pathExtension)
 
         Task { @MainActor in

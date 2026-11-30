@@ -11,6 +11,7 @@ let package = Package(
         .library(name: "PrismCore", targets: ["PrismCore"]),
         .library(name: "VaultManager", targets: ["VaultManager"]),
         .library(name: "AdBlockEngine", targets: ["AdBlockEngine"]),
+        .library(name: "ExtensionEngine", targets: ["ExtensionEngine"]),
         .library(name: "ParallelDownloader", targets: ["ParallelDownloader"]),
         .library(name: "PrismPlayer", targets: ["PrismPlayer"]),
         .library(name: "MediaInterceptor", targets: ["MediaInterceptor"]),
@@ -56,6 +57,23 @@ let package = Package(
             ],
             linkerSettings: [
                 .linkedFramework("WebKit"),
+            ]
+        ),
+        .target(
+            name: "ExtensionEngine",
+            dependencies: [
+                "PrismCore",
+                "AdBlockEngine",
+                "VaultManager",
+                .product(name: "ZIPFoundation", package: "ZIPFoundation"),
+            ],
+            resources: [
+                .process("Resources"),
+            ],
+            linkerSettings: [
+                .linkedFramework("WebKit"),
+                .linkedFramework("UniformTypeIdentifiers"),
+                .linkedFramework("JavaScriptCore"),
             ]
         ),
         .target(
@@ -120,6 +138,7 @@ let package = Package(
                 "PrismCore",
                 "VaultManager",
                 "AdBlockEngine",
+                "ExtensionEngine",
                 "ParallelDownloader",
                 "PrismPlayer",
                 "MediaInterceptor",
@@ -142,6 +161,7 @@ let package = Package(
                 "PrismCore",
                 "VaultManager",
                 "AdBlockEngine",
+                "ExtensionEngine",
                 "ParallelDownloader",
                 "PrismPlayer",
                 "MediaInterceptor",
