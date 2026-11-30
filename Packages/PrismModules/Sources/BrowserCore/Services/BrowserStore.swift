@@ -1,4 +1,5 @@
 import AdBlockEngine
+import ExtensionEngine
 import Foundation
 import MediaInterceptor
 import Observation
@@ -53,6 +54,12 @@ public enum PrismActiveSheet: Identifiable {
     case googleSignIn
     case popup(BrowserPopupSession)
     case reader(ExtractedReaderArticle)
+    case extensionsManager
+    case extensionDetail(String)
+    case extensionInstallReview(URL)
+    case extensionPopup(String)
+    case devToolsDrawer
+    case extensionCodeEditor(String)
 
     nonisolated public var id: String {
         switch self {
@@ -67,6 +74,12 @@ public enum PrismActiveSheet: Identifiable {
         case .googleSignIn: return "googleSignIn"
         case .popup(let session): return "popup-\(session.id.uuidString)"
         case .reader(let article): return "reader-\(article.id.uuidString)"
+        case .extensionsManager: return "extensionsManager"
+        case .extensionDetail(let extID): return "extensionDetail-\(extID)"
+        case .extensionInstallReview(let url): return "extensionInstallReview-\(url.absoluteString)"
+        case .extensionPopup(let extID): return "extensionPopup-\(extID)"
+        case .devToolsDrawer: return "devToolsDrawer"
+        case .extensionCodeEditor(let extID): return "extensionCodeEditor-\(extID)"
         }
     }
 
@@ -100,7 +113,7 @@ public struct BrowsingDataClearOptions: Sendable, Equatable {
 
 @Observable
 @MainActor
-public final class BrowserStore: WebViewNavigationEventDelegate {
+public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHost {
     public var tabs: [BrowserTabState] = []
     public var activeTabID: UUID
     public var selectedSearchEngine: SearchEngineOption = BrowserEngineDefaults.defaultSearchEngine
@@ -214,6 +227,9 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
     public let googleAccount: GoogleAccountManager
     public let shortcutStore: StartPageShortcutStore
     public let translationService: PageTranslationService
+    public let activeTabGrants: ActiveTabGrantStore
+    public let extensionCoordinator: ExtensionRuntimeCoordinator
+    public let devToolsStore: DevToolsSessionStore
 
     public weak var downloadCoordinator: (any ParallelDownloadCoordinating)?
     public var onDownloadEnqueuedToast: ((String) -> Void)?
@@ -240,6 +256,9 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
         self.googleAccount = googleAccount
         self.shortcutStore = StartPageShortcutStore()
         self.translationService = PageTranslationService()
+        self.activeTabGrants = ActiveTabGrantStore()
+        self.extensionCoordinator = ExtensionRuntimeCoordinator()
+        self.devToolsStore = DevToolsSessionStore()
         let monitor = TrackerShieldMonitor()
         self.trackerMonitor = monitor
         let interceptor = MediaInterceptorCoordinator()
@@ -254,6 +273,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
         pool.configureAdditionalScripts = { [weak interceptor] controller, tabID in
             interceptor?.attach(to: controller, tabID: tabID)
         }
+        pool.extensionCoordinator = self.extensionCoordinator
         self.webViewPool = pool
         self.findInPageService = FindInPageService()
         self.authService = authService
@@ -577,6 +597,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
         let removed = tabs.remove(at: idx)
         webViewPool.closeTab(tabID: removed.id, isIncognito: removed.isIncognito)
         mediaInterceptor.clearTab(removed.id)
+        activeTabGrants.revokeAll(forTabID: removed.id)
 
         if tabs.isEmpty {
             let fresh = BrowserTabState(
@@ -629,6 +650,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
         for id in privateIDs {
             mediaInterceptor.clearTab(id)
         }
+        activeTabGrants.revokeAll(forTabIDs: privateIDs)
         tabs.removeAll { $0.isIncognito }
         if tabs.isEmpty {
             let fresh = BrowserTabState(
@@ -1118,6 +1140,15 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
     public func navigationDidStartLoad(tabID: UUID, url: URL?) {
         trackerMonitor.resetCount(for: tabID)
         mediaInterceptor.clearTab(tabID)
+        activeTabGrants.revokeAll(forTabID: tabID)
+        let isIncognito = tabs.first(where: { $0.id == tabID })?.isIncognito ?? false
+        webViewPool.rebuildUserScripts(
+            for: tabID,
+            url: url,
+            isIncognito: isIncognito,
+            activeTabGrants: activeTabGrants,
+            isDeveloperMode: settings.developerModeEnabled
+        )
         if let idx = tabs.firstIndex(where: { $0.id == tabID }) {
             tabs[idx].isLoading = true
             tabs[idx].blockedTrackerCount = 0
@@ -1323,5 +1354,26 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
             return []
         }
         return decoded
+    }
+
+    // MARK: - Extensions & DevTools Helpers
+
+    public var activeExtensionCount: Int {
+        guard let url = activeTab.currentURL else { return 0 }
+        return extensionCoordinator.activeExtensions(
+            for: activeTabID,
+            url: url,
+            isIncognito: activeTab.isIncognito,
+            activeTabGrants: activeTabGrants
+        ).count
+    }
+
+    public func revokeIncognitoExtensionGrants() {
+        activeTabGrants.revokeAll(forTabIDs: incognitoTabs.map(\.id))
+    }
+
+    public func syncUnpackedExtensionsIfNeeded() async {
+        guard settings.developerModeEnabled else { return }
+        await extensionCoordinator.syncUnpackedExtensions()
     }
 }
