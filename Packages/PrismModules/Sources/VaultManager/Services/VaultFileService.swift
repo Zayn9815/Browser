@@ -4,6 +4,7 @@ public enum VaultFileError: LocalizedError, Sendable {
     case insufficientDiskSpace(requiredBytes: Int64, availableBytes: Int64)
     case invalidFilename(String)
     case pathOutsideVault
+    case cannotMoveIntoSubtree
     case coordinationFailed(String)
 
     public var errorDescription: String? {
@@ -15,6 +16,8 @@ public enum VaultFileError: LocalizedError, Sendable {
             return "Invalid file or folder name: \(name)"
         case .pathOutsideVault:
             return "Operation blocked: target path escapes the PrismDM Vault."
+        case .cannotMoveIntoSubtree:
+            return "Operation blocked: cannot move a folder into itself or its own subfolder."
         case .coordinationFailed(let detail):
             return "Coordinated file operation failed: \(detail)"
         }
@@ -77,6 +80,7 @@ public actor VaultFileService: VaultManaging {
             var resourceValues = URLResourceValues()
             resourceValues.isExcludedFromBackup = true
             try? privateRoot.setResourceValues(resourceValues)
+            applyFileProtection(at: privateRoot, isPrivate: true, recursive: false)
             return privateRoot
         } else {
             // Documents/Vault is automatically visible in iOS Files app via UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace
@@ -236,6 +240,9 @@ public actor VaultFileService: VaultManaging {
         try coordinateWrite(at: folderURL) { target in
             try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         }
+        if isPrivate {
+            applyFileProtection(at: folderURL, isPrivate: true, recursive: false)
+        }
         return folderURL
     }
 
@@ -246,7 +253,11 @@ public actor VaultFileService: VaultManaging {
             throw VaultFileError.invalidFilename(newName)
         }
         let root = try vaultRootURL(isPrivate: isPrivate)
+        let canonicalRoot = root.standardizedFileURL.resolvingSymlinksInPath()
         let sourceURL = try resolveSubpath(relativePath, inside: root)
+        guard sourceURL.path != canonicalRoot.path else {
+            throw VaultFileError.pathOutsideVault
+        }
         let destinationURL = uniqueDestinationURL(in: sourceURL.deletingLastPathComponent(), preferredFilename: trimmed)
         try coordinateMove(from: sourceURL, to: destinationURL)
         return destinationURL
@@ -255,8 +266,18 @@ public actor VaultFileService: VaultManaging {
     @discardableResult
     public func moveItem(relativePath: String, toFolderRelativePath folderPath: String, isPrivate: Bool) throws -> URL {
         let root = try vaultRootURL(isPrivate: isPrivate)
+        let canonicalRoot = root.standardizedFileURL.resolvingSymlinksInPath()
         let sourceURL = try resolveSubpath(relativePath, inside: root)
+        guard sourceURL.path != canonicalRoot.path else {
+            throw VaultFileError.pathOutsideVault
+        }
         let destinationFolder = try resolveSubpath(folderPath, inside: root)
+
+        let sourcePrefix = sourceURL.path.hasSuffix("/") ? sourceURL.path : sourceURL.path + "/"
+        if destinationFolder.path == sourceURL.path || destinationFolder.path.hasPrefix(sourcePrefix) {
+            throw VaultFileError.cannotMoveIntoSubtree
+        }
+
         let destinationURL = uniqueDestinationURL(in: destinationFolder, preferredFilename: sourceURL.lastPathComponent)
         try coordinateMove(from: sourceURL, to: destinationURL)
         return destinationURL
@@ -307,6 +328,9 @@ public actor VaultFileService: VaultManaging {
         var rv = URLResourceValues()
         rv.isExcludedFromBackup = isPrivate
         try? destinationURL.setResourceValues(rv)
+        if isPrivate {
+            applyFileProtection(at: destinationURL, isPrivate: true, recursive: true)
+        }
         return destinationURL
     }
 
@@ -322,8 +346,12 @@ public actor VaultFileService: VaultManaging {
             return try moveItem(relativePath: relativePath, toFolderRelativePath: destinationFolderRelativePath, isPrivate: fromPrivate)
         }
         let sourceRoot = try vaultRootURL(isPrivate: fromPrivate)
+        let canonicalSourceRoot = sourceRoot.standardizedFileURL.resolvingSymlinksInPath()
         let destinationRoot = try vaultRootURL(isPrivate: toPrivate)
         let sourceURL = try resolveSubpath(relativePath, inside: sourceRoot)
+        guard sourceURL.path != canonicalSourceRoot.path else {
+            throw VaultFileError.pathOutsideVault
+        }
         let destinationFolder = try resolveSubpath(destinationFolderRelativePath, inside: destinationRoot)
         var destinationURL = uniqueDestinationURL(in: destinationFolder, preferredFilename: sourceURL.lastPathComponent)
 
@@ -332,6 +360,7 @@ public actor VaultFileService: VaultManaging {
         var rv = URLResourceValues()
         rv.isExcludedFromBackup = toPrivate
         try? destinationURL.setResourceValues(rv)
+        applyFileProtection(at: destinationURL, isPrivate: toPrivate, recursive: true)
         return destinationURL
     }
 
@@ -355,6 +384,14 @@ public actor VaultFileService: VaultManaging {
             let dest = uniqueDestinationURL(in: root, preferredFilename: preferredFilename)
             try coordinateCopyOrMove(from: canonicalSource, to: dest)
             finalURL = dest
+        }
+
+        if isPrivate {
+            var mutableFinal = finalURL
+            var rv = URLResourceValues()
+            rv.isExcludedFromBackup = true
+            try? mutableFinal.setResourceValues(rv)
+            applyFileProtection(at: finalURL, isPrivate: true, recursive: true)
         }
 
         let attrs = try FileManager.default.attributesOfItem(atPath: finalURL.path)
@@ -382,14 +419,15 @@ public actor VaultFileService: VaultManaging {
 
     public func deleteVaultFile(relativePath: String, isPrivate: Bool) async throws {
         let root = try vaultRootURL(isPrivate: isPrivate)
+        let canonicalRoot = root.standardizedFileURL.resolvingSymlinksInPath()
         let targetURL = try resolveSubpath(relativePath, inside: root)
-        guard targetURL.standardizedFileURL.path != root.standardizedFileURL.path else {
+        guard targetURL.path != canonicalRoot.path else {
             throw VaultFileError.pathOutsideVault
         }
         try coordinateDelete(at: targetURL)
     }
 
-    public func extractArchive(at sourceURL: URL, destinationFolder: URL) async throws -> AsyncStream<Double> {
+    public func extractArchive(at sourceURL: URL, destinationFolder: URL) async throws -> AsyncThrowingStream<Double, Error> {
         try await archiveService.extractArchive(at: sourceURL, destinationFolder: destinationFolder)
     }
 
@@ -399,12 +437,32 @@ public actor VaultFileService: VaultManaging {
 
     // MARK: - Coordinated File Helpers
 
+    private nonisolated func applyFileProtection(at url: URL, isPrivate: Bool, recursive: Bool) {
+        let fm = FileManager.default
+        let protection: FileProtectionType = isPrivate
+            ? .completeUnlessOpen
+            : .completeUntilFirstUserAuthentication
+        try? fm.setAttributes([.protectionKey: protection], ofItemAtPath: url.path)
+
+        guard recursive else { return }
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return }
+        if let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: nil) {
+            for case let child as URL in enumerator {
+                try? fm.setAttributes([.protectionKey: protection], ofItemAtPath: child.path)
+            }
+        }
+    }
+
     private func resolveSubpath(_ relativePath: String, inside root: URL) throws -> URL {
+        guard !relativePath.contains("\0") else {
+            throw VaultFileError.pathOutsideVault
+        }
         let canonicalRoot = root.standardizedFileURL.resolvingSymlinksInPath()
         let trimmed = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let candidate = trimmed.isEmpty
             ? canonicalRoot
-            : canonicalRoot.appendingPathComponent(trimmed).standardizedFileURL
+            : canonicalRoot.appendingPathComponent(trimmed).standardizedFileURL.resolvingSymlinksInPath()
         let rootPrefix = canonicalRoot.path.hasSuffix("/") ? canonicalRoot.path : canonicalRoot.path + "/"
         guard candidate.path == canonicalRoot.path || candidate.path.hasPrefix(rootPrefix) else {
             throw VaultFileError.pathOutsideVault

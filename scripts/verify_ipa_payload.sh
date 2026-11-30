@@ -7,9 +7,9 @@ if [ "$#" -lt 1 ]; then
 fi
 
 APP_BUNDLE="$1"
-APP_BINARY="${APP_BUNDLE}/PrismDM"
 APP_PLIST="${APP_BUNDLE}/Info.plist"
 PLIST_BUDDY="/usr/libexec/PlistBuddy"
+EXPECTED_MIN_OS="${IPHONEOS_DEPLOYMENT_TARGET:-26.0}"
 
 fail() {
     echo "error: $1" >&2
@@ -17,13 +17,53 @@ fail() {
 }
 
 [ -d "${APP_BUNDLE}" ] || fail "App bundle missing: ${APP_BUNDLE}"
-[ -f "${APP_BINARY}" ] || fail "Main executable missing: ${APP_BINARY}"
 [ -f "${APP_PLIST}" ] || fail "Info.plist missing: ${APP_PLIST}"
 
-# 1. Verify arm64-only Mach-O executable
-ARCHS="$(lipo -archs "${APP_BINARY}")"
-echo "[verify] Binary architectures: ${ARCHS}"
-[ "${ARCHS}" = "arm64" ] || fail "Expected arm64-only Mach-O binary, found '${ARCHS}'"
+resolve_bundle_executable() {
+    local bundle_path="$1"
+    local fallback_name="$2"
+    local plist_path="${bundle_path}/Info.plist"
+    local exec_name=""
+    if [ -f "${plist_path}" ] && [ -x "${PLIST_BUDDY}" ]; then
+        exec_name="$("${PLIST_BUDDY}" -c "Print :CFBundleExecutable" "${plist_path}" 2>/dev/null || true)"
+    fi
+    if [ -z "${exec_name}" ]; then
+        exec_name="${fallback_name}"
+    fi
+    echo "${bundle_path}/${exec_name}"
+}
+
+verify_macho_binary() {
+    local bin_path="$1"
+    local label="$2"
+    [ -f "${bin_path}" ] || fail "Expected Mach-O binary missing: ${bin_path}"
+
+    local archs
+    archs="$(lipo -archs "${bin_path}")"
+    [ "${archs}" = "arm64" ] || fail "${label}: expected arm64-only Mach-O binary, found '${archs}'"
+
+    if command -v vtool >/dev/null 2>&1; then
+        local build_info
+        build_info="$(vtool -show-build "${bin_path}" 2>/dev/null || true)"
+        echo "${build_info}" | grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)' \
+            || fail "${label}: expected vtool platform IOS, got: ${build_info}"
+    fi
+}
+
+APP_DEFAULT_NAME="$(basename "${APP_BUNDLE}" .app)"
+APP_BINARY="$(resolve_bundle_executable "${APP_BUNDLE}" "${APP_DEFAULT_NAME}")"
+[ -f "${APP_BINARY}" ] || fail "Main executable missing: ${APP_BINARY}"
+
+# 0. Verify zero stale _CodeSignature directories or embedded.mobileprovision files remain anywhere
+STALE_SIG="$(find "${APP_BUNDLE}" -type d -name "_CodeSignature" -print -quit)"
+[ -z "${STALE_SIG}" ] || fail "Stale _CodeSignature directory remains: ${STALE_SIG}"
+
+STALE_PROV="$(find "${APP_BUNDLE}" -type f -name "embedded.mobileprovision" -print -quit)"
+[ -z "${STALE_PROV}" ] || fail "Stale embedded.mobileprovision remains: ${STALE_PROV}"
+
+# 1. Verify arm64-only iOS Mach-O main executable
+verify_macho_binary "${APP_BINARY}" "Main executable ($(basename "${APP_BINARY}"))"
+echo "[verify] Verified main executable ($(basename "${APP_BINARY}")): arm64 / platform IOS"
 
 # 2. Verify strict iPhone-only Info.plist keys
 DEVICE_FAMILY="$("${PLIST_BUDDY}" -c "Print :UIDeviceFamily" "${APP_PLIST}" | tr -d ' \n')"
@@ -36,7 +76,7 @@ echo "[verify] LSRequiresIPhoneOS: ${REQUIRES_IOS}"
 
 APP_MIN_OS="$("${PLIST_BUDDY}" -c "Print :MinimumOSVersion" "${APP_PLIST}")"
 echo "[verify] App MinimumOSVersion: ${APP_MIN_OS}"
-[ "${APP_MIN_OS}" = "26.0" ] || fail "Expected App MinimumOSVersion 26.0, found ${APP_MIN_OS}"
+[ "${APP_MIN_OS}" = "${EXPECTED_MIN_OS}" ] || fail "Expected App MinimumOSVersion ${EXPECTED_MIN_OS}, found ${APP_MIN_OS}"
 
 # 3. Verify compiled Assets.car containing AppIcon
 ASSETS_CAR="${APP_BUNDLE}/Assets.car"
@@ -57,7 +97,7 @@ CACERT_PATH="$(find "${APP_BUNDLE}" -name 'cacert.pem' -print -quit)"
 [ -n "${CACERT_PATH}" ] && [ -s "${CACERT_PATH}" ] || fail "Bundled SDMCore cacert.pem is missing"
 echo "[verify] Found cacert.pem: ${CACERT_PATH}"
 
-# 5. Verify embedded FFmpegKit + libmpv frameworks & normalized MinimumOSVersion
+# 5. Verify embedded FFmpegKit + libmpv + Python frameworks, MinimumOSVersion, arm64, and IOS platform
 FRAMEWORKS_DIR="${APP_BUNDLE}/Frameworks"
 [ -d "${FRAMEWORKS_DIR}" ] || fail "Embedded Frameworks directory missing"
 
@@ -65,33 +105,47 @@ for REQUIRED_FW in Libavformat.framework Libavcodec.framework Libavutil.framewor
     FW_PATH="${FRAMEWORKS_DIR}/${REQUIRED_FW}"
     [ -d "${FW_PATH}" ] || fail "Required embedded framework missing: ${REQUIRED_FW}"
     FW_MIN_OS="$("${PLIST_BUDDY}" -c "Print :MinimumOSVersion" "${FW_PATH}/Info.plist")"
-    [ "${FW_MIN_OS}" = "26.0" ] || fail "${REQUIRED_FW} MinimumOSVersion is ${FW_MIN_OS}, expected 26.0"
+    [ "${FW_MIN_OS}" = "${EXPECTED_MIN_OS}" ] || fail "${REQUIRED_FW} MinimumOSVersion is ${FW_MIN_OS}, expected ${EXPECTED_MIN_OS}"
 done
 
-PYTHON_BIN="${FRAMEWORKS_DIR}/Python.framework/Python"
-if [ -f "${PYTHON_BIN}" ]; then
-    PYTHON_ARCHS="$(lipo -archs "${PYTHON_BIN}")"
-    echo "[verify] Python.framework architectures: ${PYTHON_ARCHS}"
-    [ "${PYTHON_ARCHS}" = "arm64" ] || fail "Python.framework must be arm64-only, found '${PYTHON_ARCHS}'"
-fi
 [ -d "${APP_BUNDLE}/python/lib" ] || fail "Bundled yt-dlp Python stdlib missing at ${APP_BUNDLE}/python/lib"
 YTDLP_PKG_PATH="$(find "${APP_BUNDLE}" -path '*ytdlp-apple_YTDLP.bundle*yt_dlp/__init__.py' -print -quit)"
 [ -n "${YTDLP_PKG_PATH}" ] && [ -s "${YTDLP_PKG_PATH}" ] || fail "Bundled ytdlp-apple_YTDLP.bundle yt_dlp package is missing"
-echo "[verify] Verified Python.framework (arm64), python/lib stdlib, and yt_dlp bundle: ${YTDLP_PKG_PATH}"
+echo "[verify] Verified Python.framework, python/lib stdlib, and yt_dlp bundle: ${YTDLP_PKG_PATH}"
 
 READABILITY_PATH="$(find "${APP_BUNDLE}" -name 'Readability.js' -print -quit)"
 [ -n "${READABILITY_PATH}" ] && [ -s "${READABILITY_PATH}" ] || fail "Bundled Mozilla Readability.js is missing"
 echo "[verify] Found Readability.js: ${READABILITY_PATH}"
 
+VERIFIED_FW_COUNT=0
 for FW in "${FRAMEWORKS_DIR}"/*.framework; do
     [ -d "${FW}" ] || continue
+    FW_NAME="$(basename "${FW}")"
     [ ! -d "${FW}/_CodeSignature" ] || fail "Stale _CodeSignature remains in ${FW}"
     if [ -f "${FW}/Info.plist" ]; then
         FW_MIN_OS="$("${PLIST_BUDDY}" -c "Print :MinimumOSVersion" "${FW}/Info.plist")"
-        [ "${FW_MIN_OS}" = "26.0" ] || fail "$(basename "${FW}") MinimumOSVersion is ${FW_MIN_OS}, expected 26.0"
+        [ "${FW_MIN_OS}" = "${EXPECTED_MIN_OS}" ] || fail "${FW_NAME} MinimumOSVersion is ${FW_MIN_OS}, expected ${EXPECTED_MIN_OS}"
     fi
+    FW_BIN="$(resolve_bundle_executable "${FW}" "${FW_NAME%.framework}")"
+    if [ -f "${FW_BIN}" ]; then
+        verify_macho_binary "${FW_BIN}" "${FW_NAME}"
+    fi
+    VERIFIED_FW_COUNT=$((VERIFIED_FW_COUNT + 1))
 done
-echo "[verify] Verified embedded FFmpegKit / libmpv / Python frameworks and MinimumOSVersion=26.0."
+
+VERIFIED_DYLIB_COUNT=0
+while IFS= read -r -d '' DYLIB_FILE; do
+    verify_macho_binary "${DYLIB_FILE}" "${DYLIB_FILE#"${APP_BUNDLE}/"}"
+    VERIFIED_DYLIB_COUNT=$((VERIFIED_DYLIB_COUNT + 1))
+done < <(find "${APP_BUNDLE}" -type f -name "*.dylib" -print0)
+
+VERIFIED_SO_COUNT=0
+while IFS= read -r -d '' SO_FILE; do
+    verify_macho_binary "${SO_FILE}" "${SO_FILE#"${APP_BUNDLE}/"}"
+    VERIFIED_SO_COUNT=$((VERIFIED_SO_COUNT + 1))
+done < <(find "${APP_BUNDLE}/python/lib" -type f -name "*.so" -print0)
+
+echo "[verify] Verified ${VERIFIED_FW_COUNT} framework(s), ${VERIFIED_DYLIB_COUNT} dylib(s), ${VERIFIED_SO_COUNT} python .so module(s) (arm64, IOS, MinimumOSVersion=${EXPECTED_MIN_OS})."
 
 # 6. Verify AdBlockShards manifest and shards
 ADBLOCK_MANIFEST="${APP_BUNDLE}/AdBlockShards/manifest.json"
