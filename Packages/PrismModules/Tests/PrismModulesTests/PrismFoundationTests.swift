@@ -80,11 +80,11 @@ struct PrismFoundationTests {
         #expect(!secureCookie.matches(url: URL(string: "https://cdn.example.com/public/video.mp4")!))
     }
 
-    @Test("SwiftData in-memory Vault container initializes all 4 schemas cleanly")
+    @Test("SwiftData in-memory Vault container initializes all 6 schemas cleanly")
     func swiftDataVaultContainer() throws {
         let container = try VaultSchemaRegistry.makeModelContainer(inMemory: true)
         #expect(!container.schema.entities.isEmpty)
-        #expect(container.schema.entities.count == 4)
+        #expect(container.schema.entities.count == 6)
     }
 
     @Test("MediaBridgeEnvelope decodes schemaVersion 1 JS bridge payload")
