@@ -72,14 +72,19 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
             }
             .translationTask(store.translationService.configuration) { [translationService = store.translationService] session in
                 do {
+                    let generationID = await MainActor.run { translationService.activeGenerationID }
+                    let expectedURL = await MainActor.run { translationService.activeTargetURL }
                     let segments = try await translationService.collectTranslatableSegments()
                     guard !segments.isEmpty else {
                         await translationService.finishWithNoTextFound()
                         return
                     }
-                    let box = UncheckedTranslationSessionBox(session)
-                    let translated = try await PageTranslationService.translateSegments(segments, using: box)
-                    try await translationService.applyTranslatedSegments(translated)
+                    let translated = try await PageTranslationService.translateSegments(segments, using: session)
+                    try await translationService.applyTranslatedSegments(
+                        translated,
+                        generationID: generationID,
+                        expectedURL: expectedURL
+                    )
                 } catch {
                     await translationService.handleTranslationError(error)
                 }
