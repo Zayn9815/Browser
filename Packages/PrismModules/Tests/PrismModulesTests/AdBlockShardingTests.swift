@@ -60,25 +60,25 @@ struct AdBlockShardingTests {
         }
     }
 
-    @Test("Per-site allowlist generates valid ignore-previous-rules WebKit JSON")
-    func perSiteAllowlistGeneration() throws {
-        let json = try AdBlockRuleCompiler.makeAllowlistJSON(for: ["Example.COM", "news.ycombinator.com", "  "])
-        let data = try #require(json.data(using: .utf8))
-        let rules = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
-        #expect(rules.count == 1)
+    @Test("isHostAllowlisted matches exact hosts, subdomains, and wildcard without false suffix matches")
+    func subdomainAwareAllowlistMatching() {
+        let allowlist: Set<String> = ["Example.COM", "news.ycombinator.com", "  "]
 
-        let action = try #require(rules[0]["action"] as? [String: Any])
-        #expect(action["type"] as? String == "ignore-previous-rules")
+        #expect(AdBlockRuleCompiler.isHostAllowlisted("example.com", in: allowlist))
+        #expect(AdBlockRuleCompiler.isHostAllowlisted("sub.example.com", in: allowlist))
+        #expect(AdBlockRuleCompiler.isHostAllowlisted("a.b.example.com", in: allowlist))
+        #expect(AdBlockRuleCompiler.isHostAllowlisted("NEWS.YCOMBINATOR.COM", in: allowlist))
 
-        let trigger = try #require(rules[0]["trigger"] as? [String: Any])
-        #expect(trigger["url-filter"] as? String == ".*")
-        let domains = try #require(trigger["if-domain"] as? [String])
-        #expect(domains == ["*example.com", "*news.ycombinator.com"])
+        #expect(!AdBlockRuleCompiler.isHostAllowlisted("notexample.com", in: allowlist))
+        #expect(!AdBlockRuleCompiler.isHostAllowlisted("ycombinator.com", in: allowlist))
+        #expect(!AdBlockRuleCompiler.isHostAllowlisted(nil, in: allowlist))
+        #expect(!AdBlockRuleCompiler.isHostAllowlisted("", in: allowlist))
+        #expect(AdBlockRuleCompiler.isHostAllowlisted("anything.org", in: ["*"]))
     }
 
-    @Test("Empty allowlist returns empty JSON rule array")
-    func emptyAllowlistReturnsEmptyArray() throws {
-        let json = try AdBlockRuleCompiler.makeAllowlistJSON(for: [])
-        #expect(json == "[]")
+    @Test("Empty allowlist never matches any host")
+    func emptyAllowlistNeverMatches() {
+        #expect(!AdBlockRuleCompiler.isHostAllowlisted("example.com", in: []))
+        #expect(!AdBlockRuleCompiler.isHostAllowlisted(nil, in: []))
     }
 }
