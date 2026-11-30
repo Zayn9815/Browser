@@ -30,79 +30,100 @@ public struct VaultBrowserView: View {
     public var body: some View {
         let tokens = themeEngine.tokens
         NavigationStack {
-            VStack(spacing: 0) {
-                // Pinned ABOVE VaultLockOverlayView so users are never trapped in a locked Private Vault
-                Picker("Vault Space", selection: $viewModel.isPrivateMode) {
-                    Text("Files Vault").tag(false)
-                    Text("Private Vault").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 6)
-                .onChange(of: viewModel.isPrivateMode) { _, _ in
-                    viewModel.handleVaultModeChanged()
-                }
-
-                if viewModel.isPrivateMode && !viewModel.authService.isPrivateUnlocked {
-                    VaultLockOverlayView(
-                        authService: viewModel.authService,
-                        title: "Private Vault Locked",
-                        subtitle: "Authenticate with Face ID, Touch ID, or Passcode to access Private Vault."
+            applySheetModifiers(
+                to: applyDialogModifiers(
+                    to: applyAlertModifiers(
+                        to: applyImportModifiers(
+                            to: vaultMainContent(tokens: tokens)
+                        )
                     )
-                } else {
-                    vaultContentList(tokens: tokens)
+                ),
+                tokens: tokens
+            )
+        }
+        .tint(tokens.accent)
+    }
+
+    @ViewBuilder
+    private func vaultMainContent(tokens: PrismThemeTokens) -> some View {
+        VStack(spacing: 0) {
+            // Pinned ABOVE VaultLockOverlayView so users are never trapped in a locked Private Vault
+            Picker("Vault Space", selection: $viewModel.isPrivateMode) {
+                Text("Files Vault").tag(false)
+                Text("Private Vault").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+            .onChange(of: viewModel.isPrivateMode) { _, _ in
+                viewModel.handleVaultModeChanged()
+            }
+
+            if viewModel.isPrivateMode && !viewModel.authService.isPrivateUnlocked {
+                VaultLockOverlayView(
+                    authService: viewModel.authService,
+                    title: "Private Vault Locked",
+                    subtitle: "Authenticate with Face ID, Touch ID, or Passcode to access Private Vault."
+                )
+            } else {
+                vaultContentList(tokens: tokens)
+            }
+        }
+        .background(PrismThemeBackdropView())
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .navigationTitle(viewModel.isPrivateMode ? "Private Vault" : "Vault")
+        .navigationBarTitleDisplayMode(.large)
+        .searchable(text: $viewModel.searchText, prompt: "Search files & folders")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if !viewModel.currentRelativePath.isEmpty {
+                    Button {
+                        viewModel.navigateUp()
+                    } label: {
+                        Label("Up", systemImage: "chevron.left")
+                    }
+                } else if viewModel.isPrivateMode && viewModel.authService.isPrivateUnlocked {
+                    Button {
+                        viewModel.authService.lock()
+                    } label: {
+                        Label("Lock", systemImage: "lock.fill")
+                    }
                 }
             }
-            .background(PrismThemeBackdropView())
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .navigationTitle(viewModel.isPrivateMode ? "Private Vault" : "Vault")
-            .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $viewModel.searchText, prompt: "Search files & folders")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if !viewModel.currentRelativePath.isEmpty {
-                        Button {
-                            viewModel.navigateUp()
-                        } label: {
-                            Label("Up", systemImage: "chevron.left")
-                        }
-                    } else if viewModel.isPrivateMode && viewModel.authService.isPrivateUnlocked {
-                        Button {
-                            viewModel.authService.lock()
-                        } label: {
-                            Label("Lock", systemImage: "lock.fill")
-                        }
-                    }
+
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if viewModel.isUnlockedForCurrentMode {
+                    importMenuButton
                 }
 
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if viewModel.isUnlockedForCurrentMode {
-                        importMenuButton
-                    }
+                sortAndOptionsMenu
 
-                    sortAndOptionsMenu
-
-                    if viewModel.isUnlockedForCurrentMode {
-                        Button(viewModel.isSelecting ? "Cancel" : "Select") {
-                            withAnimation(.snappy) {
-                                viewModel.isSelecting.toggle()
-                                if !viewModel.isSelecting {
-                                    viewModel.selectedIDs.removeAll()
-                                }
+                if viewModel.isUnlockedForCurrentMode {
+                    Button(viewModel.isSelecting ? "Cancel" : "Select") {
+                        withAnimation(.snappy) {
+                            viewModel.isSelecting.toggle()
+                            if !viewModel.isSelecting {
+                                viewModel.selectedIDs.removeAll()
                             }
                         }
                     }
+                }
 
-                    if let onDismiss {
-                        Button("Done", action: onDismiss)
-                            .fontWeight(.semibold)
-                    }
+                if let onDismiss {
+                    Button("Done", action: onDismiss)
+                        .fontWeight(.semibold)
                 }
             }
-            .task(id: viewModel.reloadTaskKey) {
-                await viewModel.reloadDirectory()
-            }
+        }
+        .task(id: viewModel.reloadTaskKey) {
+            await viewModel.reloadDirectory()
+        }
+    }
+
+    @ViewBuilder
+    private func applyImportModifiers<Content: View>(to content: Content) -> some View {
+        content
             .photosPicker(
                 isPresented: $viewModel.showPhotosPicker,
                 selection: $viewModel.pickedPhotoItems,
@@ -126,6 +147,17 @@ public struct VaultBrowserView: View {
                     viewModel.errorBanner = error.localizedDescription
                 }
             }
+    }
+
+    @ViewBuilder
+    private func applyAlertModifiers<Content: View>(to content: Content) -> some View {
+        let originalsCount = viewModel.pendingPhotoAssetIDsToDelete.count
+        let renameBinding = Binding<Bool>(
+            get: { viewModel.renamingItem != nil },
+            set: { if !$0 { viewModel.renamingItem = nil } }
+        )
+
+        content
             .alert("Delete Originals from iOS Photos?", isPresented: $viewModel.showDeleteOriginalsPrompt) {
                 Button("Delete Originals", role: .destructive) {
                     let ids = viewModel.pendingPhotoAssetIDsToDelete
@@ -136,7 +168,7 @@ public struct VaultBrowserView: View {
                     viewModel.pendingPhotoAssetIDsToDelete = []
                 }
             } message: {
-                Text("Your \(viewModel.pendingPhotoAssetIDsToDelete.count) item(s) have been safely copied into Private Vault. Remove the original copies from iOS Photos?")
+                Text("Your \(originalsCount) item(s) have been safely copied into Private Vault. Remove the original copies from iOS Photos?")
             }
             .alert("New Folder", isPresented: $viewModel.showNewFolderAlert) {
                 TextField("Folder name", text: $viewModel.newFolderName)
@@ -145,22 +177,32 @@ public struct VaultBrowserView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
-            .alert("Rename Item", isPresented: Binding(
-                get: { viewModel.renamingItem != nil },
-                set: { if !$0 { viewModel.renamingItem = nil } }
-            )) {
+            .alert("Rename Item", isPresented: renameBinding) {
                 TextField("New name", text: $viewModel.renameText)
                 Button("Rename") {
                     Task { await viewModel.commitRename() }
                 }
                 Button("Cancel", role: .cancel) { viewModel.renamingItem = nil }
             }
+    }
+
+    @ViewBuilder
+    private func applyDialogModifiers<Content: View>(to content: Content) -> some View {
+        let deleteItemBinding = Binding<Bool>(
+            get: { viewModel.pendingDeleteItem != nil },
+            set: { if !$0 { viewModel.pendingDeleteItem = nil } }
+        )
+        let extractItemBinding = Binding<Bool>(
+            get: { viewModel.pendingExtractItem != nil },
+            set: { if !$0 { viewModel.pendingExtractItem = nil } }
+        )
+        let deleteSelectedTitle = "Delete \(viewModel.selectedIDs.count) selected item(s)?"
+        let activeVaultName = viewModel.isPrivateMode ? "Private Vault" : "Files Vault"
+
+        content
             .confirmationDialog(
                 "Delete item?",
-                isPresented: Binding(
-                    get: { viewModel.pendingDeleteItem != nil },
-                    set: { if !$0 { viewModel.pendingDeleteItem = nil } }
-                ),
+                isPresented: deleteItemBinding,
                 titleVisibility: .visible,
                 presenting: viewModel.pendingDeleteItem
             ) { item in
@@ -175,7 +217,7 @@ public struct VaultBrowserView: View {
                 Text("This permanently deletes “\(item.name)” from \(item.isPrivate ? "Private Vault" : "Files Vault").")
             }
             .confirmationDialog(
-                "Delete \(viewModel.selectedIDs.count) selected item(s)?",
+                deleteSelectedTitle,
                 isPresented: $viewModel.showDeleteSelectedConfirm,
                 titleVisibility: .visible
             ) {
@@ -184,14 +226,11 @@ public struct VaultBrowserView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This permanently removes the selected items from \(viewModel.isPrivateMode ? "Private Vault" : "Files Vault").")
+                Text("This permanently removes the selected items from \(activeVaultName).")
             }
             .confirmationDialog(
                 "Extract archive?",
-                isPresented: Binding(
-                    get: { viewModel.pendingExtractItem != nil },
-                    set: { if !$0 { viewModel.pendingExtractItem = nil } }
-                ),
+                isPresented: extractItemBinding,
                 titleVisibility: .visible,
                 presenting: viewModel.pendingExtractItem
             ) { item in
@@ -205,6 +244,11 @@ public struct VaultBrowserView: View {
             } message: { item in
                 Text("Extract “\(item.name)” into a new folder in the current directory?")
             }
+    }
+
+    @ViewBuilder
+    private func applySheetModifiers<Content: View>(to content: Content, tokens: PrismThemeTokens) -> some View {
+        content
             .sheet(isPresented: $viewModel.showPINSetupSheet) {
                 NavigationStack {
                     VaultPINSetupView(authService: viewModel.authService)
@@ -250,8 +294,6 @@ public struct VaultBrowserView: View {
                     }
                 )
             }
-        }
-        .tint(tokens.accent)
     }
 
     private var sortAndOptionsMenu: some View {
