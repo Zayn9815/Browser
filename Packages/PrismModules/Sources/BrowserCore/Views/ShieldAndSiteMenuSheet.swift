@@ -115,6 +115,21 @@ public struct ShieldAndSiteMenuSheet: View {
                     .disabled(!hasLoadedPage)
                 }
                 .prismGlassListRow()
+
+                Section("Extensions on This Site") {
+                    Button {
+                        store.presentSheet(.extensionsManager)
+                    } label: {
+                        HStack {
+                            Label("Manage Extensions", systemImage: "puzzlepiece.extension.fill")
+                            Spacer()
+                            Text("\(store.activeExtensionCount) active")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(tokens.secondaryText)
+                        }
+                    }
+                }
+                .prismGlassListRow()
             }
             .listStyle(.insetGrouped)
             .prismThemedScrollChrome()

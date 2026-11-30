@@ -1,4 +1,5 @@
 import AdBlockEngine
+import ExtensionEngine
 import Foundation
 import PrismCore
 import UIKit
@@ -53,6 +54,7 @@ public final class WebViewLRUPool {
 
     public private(set) var maxLiveWebViews: Int
     public var configureAdditionalScripts: ((WKUserContentController, UUID) -> Void)?
+    public var extensionCoordinator: ExtensionRuntimeCoordinator?
     public private(set) var currentTopContentInset: CGFloat = 0
 
     private var liveWebViews: [UUID: WKWebView] = [:]
@@ -158,6 +160,7 @@ public final class WebViewLRUPool {
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsLinkPreview = true
         webView.isFindInteractionEnabled = true
+        webView.isInspectable = settings.developerModeEnabled
         // Keep WebView opaque with a standard canvas so light or minimally-styled sites never render black-on-black text
         webView.isOpaque = true
         let canvasColor: UIColor = initialDarkMode
@@ -349,6 +352,39 @@ public final class WebViewLRUPool {
         }
     }
 
+    public func applyDeveloperModeEnabled(_ enabled: Bool) {
+        for webView in liveWebViews.values {
+            webView.isInspectable = enabled
+        }
+    }
+
+    public func rebuildUserScripts(
+        for tabID: UUID,
+        url: URL?,
+        isIncognito: Bool,
+        activeTabGrants: ActiveTabGrantStore,
+        isDeveloperMode: Bool
+    ) {
+        guard let webView = liveWebViews[tabID], let flags = tabFlags[tabID] else { return }
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+
+        controller.addUserScript(makeFlagsUserScript(for: flags))
+        for script in Self.cachedBundleUserScripts {
+            controller.addUserScript(script)
+        }
+        trackerMonitor.attach(to: controller, tabID: tabID)
+        configureAdditionalScripts?(controller, tabID)
+        extensionCoordinator?.applyUserScripts(
+            to: controller,
+            tabID: tabID,
+            url: url,
+            isIncognito: isIncognito,
+            activeTabGrants: activeTabGrants,
+            isDeveloperMode: isDeveloperMode
+        )
+    }
+
     public func applyJavaScriptBlocking(_ blockJS: Bool, reloadTabID: UUID?) {
         for webView in liveWebViews.values {
             webView.configuration.defaultWebpagePreferences.allowsContentJavaScript = !blockJS
@@ -485,6 +521,11 @@ public final class WebViewLRUPool {
         // 4. Extension point for MediaInterceptor (.page world cross-frame video sniffer)
         configureAdditionalScripts?(controller, tabID)
 
+        // 5. ExtensionEngine prism-ext:// scheme handler
+        if let schemeHandler = extensionCoordinator?.schemeHandler {
+            config.setURLSchemeHandler(schemeHandler, forURLScheme: "prism-ext")
+        }
+
         return config
     }
 
@@ -496,6 +537,8 @@ public final class WebViewLRUPool {
         adBlockCompiler.clearGeneration(for: controller)
         controller.removeAllScriptMessageHandlers(from: .page)
         controller.removeAllScriptMessageHandlers(from: .defaultClient)
+        extensionCoordinator?.removeAllScriptMessageHandlers(from: controller)
+        controller.removeAllScriptMessageHandlers()
         controller.removeAllUserScripts()
         controller.removeAllContentRuleLists()
         webView.removeFromSuperview()
