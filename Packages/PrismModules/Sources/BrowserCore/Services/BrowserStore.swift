@@ -181,13 +181,14 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
         tabs.filter(\.isIncognito)
     }
 
-    public func activeWebView() -> WKWebView {
+    public func activeWebView(autoLoadInitialURL: Bool = true) -> WKWebView {
         webViewPool.webView(
             for: activeTab,
             globalDarkMode: globalDarkModeEnabled,
             allowlistedHosts: effectiveAllowlistedHosts,
             settings: settings,
-            delegate: self
+            delegate: self,
+            autoLoadInitialURL: autoLoadInitialURL
         )
     }
 
@@ -212,8 +213,16 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
         if !trimmed.isEmpty, let url = selectedSearchEngine.resolveNavigationURL(from: trimmed) {
             navigate(to: url)
         } else if let idx = activeTabIndex {
+            if let webView = webViewPool.existingWebView(for: activeTabID) {
+                webView.stopLoading()
+                if let blankURL = URL(string: "about:blank") {
+                    webView.load(URLRequest(url: blankURL))
+                }
+            }
             tabs[idx].urlString = ""
             tabs[idx].title = tabs[idx].isIncognito ? "Private Tab" : "Start Page"
+            tabs[idx].isLoading = false
+            tabs[idx].estimatedProgress = 0
             omniboxText = ""
             isChromeMinimized = false
             persistNormalTabs()
@@ -232,7 +241,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
         isOmniboxExpanded = false
         trackerMonitor.resetCount(for: activeTabID)
 
-        let webView = activeWebView()
+        let webView = activeWebView(autoLoadInitialURL: false)
         applySitePreferencesIfPresent(for: url.host?.lowercased(), to: activeTabID, webView: webView)
         webView.load(URLRequest(url: url))
         persistNormalTabs()
@@ -340,7 +349,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
             omniboxText = url?.absoluteString ?? ""
             isChromeMinimized = false
             if let url {
-                let webView = activeWebView()
+                let webView = activeWebView(autoLoadInitialURL: false)
                 webView.load(URLRequest(url: url))
             }
         }
@@ -457,13 +466,16 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
     public var isActiveSiteAdBlockEnabled: Bool {
         guard globalAdBlockEnabled, !settings.enabledAdBlockSourceLists.isEmpty else { return false }
         guard let host = activeTab.currentURL?.host?.lowercased() else { return true }
-        return !allowlistedHosts.contains(host)
+        return !AdBlockRuleCompiler.isHostAllowlisted(host, in: allowlistedHosts)
     }
 
     public func toggleGlobalDarkMode() {
         globalDarkModeEnabled.toggle()
         UserDefaults.standard.set(globalDarkModeEnabled, forKey: globalDarkModeKey)
-        webViewPool.applyDarkMode(isActiveTabDarkModeEnabled, to: activeTabID)
+        for tab in tabs {
+            let effective = tab.darkModeOverride ?? globalDarkModeEnabled
+            webViewPool.applyDarkMode(effective, to: tab.id)
+        }
     }
 
     public func toggleActiveSiteDarkMode() {
@@ -659,14 +671,16 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
         guard !cleaned.isEmpty, cleaned.contains(".") else { return }
         allowlistedHosts.insert(cleaned)
         upsertSitePreference(host: cleaned) { $0.adBlockEnabled = false }
-        reapplyAdBlockToAllLiveTabs(reloadActive: activeTab.currentURL?.host?.lowercased() == cleaned)
+        let shouldReload = AdBlockRuleCompiler.isHostAllowlisted(activeTab.currentURL?.host, in: [cleaned])
+        reapplyAdBlockToAllLiveTabs(reloadActive: shouldReload)
     }
 
     public func removeAllowlistedHost(_ host: String) {
         let normalized = host.lowercased()
         allowlistedHosts.remove(normalized)
         upsertSitePreference(host: normalized) { $0.adBlockEnabled = true }
-        reapplyAdBlockToAllLiveTabs(reloadActive: activeTab.currentURL?.host?.lowercased() == normalized)
+        let shouldReload = AdBlockRuleCompiler.isHostAllowlisted(activeTab.currentURL?.host, in: [normalized])
+        reapplyAdBlockToAllLiveTabs(reloadActive: shouldReload)
     }
 
     public func clearAllSitePreferences() {
@@ -694,27 +708,38 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
             upsertSitePreference(host: host) { $0.adBlockEnabled = false }
             showToast("AdBlock paused on \(host)")
         }
-        webViewPool.applyAdBlockRules(
-            to: activeTabID,
-            siteHost: host,
-            allowlistedHosts: effectiveAllowlistedHosts,
-            enabledSourceLists: settings.enabledAdBlockSourceLists
-        )
-        webViewPool.existingWebView(for: activeTabID)?.reload()
+        let targetTabID = activeTabID
+        let effectiveAllowlist = effectiveAllowlistedHosts
+        let enabledLists = settings.enabledAdBlockSourceLists
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.webViewPool.applyAdBlockRules(
+                to: targetTabID,
+                siteHost: host,
+                allowlistedHosts: effectiveAllowlist,
+                enabledSourceLists: enabledLists,
+                reloadAfter: true
+            )
+        }
     }
 
     private func reapplyAdBlockToAllLiveTabs(reloadActive: Bool) {
         let lists = settings.enabledAdBlockSourceLists
-        for tab in tabs {
-            webViewPool.applyAdBlockRules(
-                to: tab.id,
-                siteHost: tab.currentURL?.host?.lowercased(),
-                allowlistedHosts: effectiveAllowlistedHosts,
-                enabledSourceLists: lists
-            )
-        }
-        if reloadActive {
-            webViewPool.existingWebView(for: activeTabID)?.reload()
+        let effectiveAllowlist = effectiveAllowlistedHosts
+        let tabSnapshots = tabs.map { (id: $0.id, host: $0.currentURL?.host?.lowercased()) }
+        let currentActiveID = activeTabID
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            for tab in tabSnapshots {
+                let shouldReload = reloadActive && tab.id == currentActiveID
+                await self.webViewPool.applyAdBlockRules(
+                    to: tab.id,
+                    siteHost: tab.host,
+                    allowlistedHosts: effectiveAllowlist,
+                    enabledSourceLists: lists,
+                    reloadAfter: shouldReload
+                )
+            }
         }
     }
 
@@ -888,11 +913,13 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
     }
 
     public func navigationDidRequestPopup(_ session: BrowserPopupSession) {
+        activePopupSession?.teardown()
         activePopupSession = session
     }
 
     public func navigationDidClosePopup(webView: WKWebView) {
-        if activePopupSession?.webView === webView {
+        if let session = activePopupSession, session.webView === webView {
+            session.teardown()
             activePopupSession = nil
             Task { @MainActor [weak self] in
                 await self?.googleAccount.refreshSessionStatus()
@@ -906,6 +933,9 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
     }
 
     public func navigationDidRequestDialog(_ dialog: BrowserDialogRequest) {
+        if let existing = activeDialog, existing.id != dialog.id {
+            existing.cancel()
+        }
         activeDialog = dialog
     }
 
@@ -974,19 +1004,29 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
 
     private func applySitePreferencesIfPresent(for host: String?, to tabID: UUID, webView: WKWebView) {
         guard let host, !host.isEmpty else { return }
-        webViewPool.applyAdBlockRules(
-            to: tabID,
-            siteHost: host,
-            allowlistedHosts: effectiveAllowlistedHosts,
-            enabledSourceLists: settings.enabledAdBlockSourceLists
-        )
+        let effectiveAllowlist = effectiveAllowlistedHosts
+        let enabledLists = settings.enabledAdBlockSourceLists
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.webViewPool.applyAdBlockRules(
+                to: tabID,
+                siteHost: host,
+                allowlistedHosts: effectiveAllowlist,
+                enabledSourceLists: enabledLists,
+                reloadAfter: false
+            )
+        }
 
         guard let modelContext else { return }
         let descriptor = FetchDescriptor<SitePreferenceRecord>(
             predicate: #Predicate { $0.host == host }
         )
         if let pref = try? modelContext.fetch(descriptor).first {
-            webViewPool.applyDarkMode(pref.darkModeEnabled || globalDarkModeEnabled, to: tabID)
+            if let idx = tabs.firstIndex(where: { $0.id == tabID }) {
+                tabs[idx].darkModeOverride = pref.darkModeEnabled
+            }
+            let effectiveDarkMode = pref.darkModeEnabled ?? globalDarkModeEnabled
+            webViewPool.applyDarkMode(effectiveDarkMode, to: tabID)
             let desiredUA = pref.preferDesktopUserAgent
                 ? BrowserEngineDefaults.desktopUserAgent
                 : BrowserEngineDefaults.mobileUserAgent
