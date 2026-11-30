@@ -55,6 +55,7 @@ public final class WebViewLRUPool {
     public private(set) var maxLiveWebViews: Int
     public var configureAdditionalScripts: (@MainActor (WKUserContentController, UUID) -> Void)?
     public var extensionCoordinator: ExtensionRuntimeCoordinator?
+    public var activeTabGrants: ActiveTabGrantStore?
     public private(set) var currentTopContentInset: CGFloat = 0
 
     private var liveWebViews: [UUID: WKWebView] = [:]
@@ -385,6 +386,17 @@ public final class WebViewLRUPool {
         )
     }
 
+    public func broadcastExtensionStorageChanged(extensionID: String, area: String, changesJSON: String) {
+        let world = ExtensionRuntimeCoordinator.contentWorld(for: extensionID)
+        let escapedArea = area
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let js = "if (typeof window.__prismDispatchStorageChanged === 'function') { window.__prismDispatchStorageChanged(\(changesJSON), \"\(escapedArea)\"); }"
+        for webView in liveWebViews.values {
+            webView.evaluateJavaScript(js, in: nil, in: world) { _ in }
+        }
+    }
+
     public func applyJavaScriptBlocking(_ blockJS: Bool, reloadTabID: UUID?) {
         for webView in liveWebViews.values {
             webView.configuration.defaultWebpagePreferences.allowsContentJavaScript = !blockJS
@@ -525,6 +537,17 @@ public final class WebViewLRUPool {
         if let schemeHandler = extensionCoordinator?.schemeHandler {
             config.setURLSchemeHandler(schemeHandler, forURLScheme: "prism-ext")
         }
+
+        // 6. Attach enabled extension user scripts & prismExtBridge handlers at WebView creation
+        // so tabs starting on Start Page (url == nil) immediately run matching extensions on navigation
+        extensionCoordinator?.applyUserScripts(
+            to: controller,
+            tabID: tabID,
+            url: nil,
+            isIncognito: isIncognito,
+            activeTabGrants: activeTabGrants ?? ActiveTabGrantStore(),
+            isDeveloperMode: settings.developerModeEnabled
+        )
 
         return config
     }
