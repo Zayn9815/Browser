@@ -32,8 +32,10 @@ public final class ExtensionMessageBus: ExtensionReplyHandling {
 
     public func handleBridgeMessage(_ message: WKScriptMessage) async -> (Any?, String?) {
         guard let body = message.body as? [String: Any],
-              let extensionID = body["extensionId"] as? String,
-              let action = body["action"] as? String
+              let extensionID = (body["extensionId"] as? String) ?? (body["extId"] as? String),
+              let action = (body["action"] as? String) ?? (body["method"] as? String),
+              !extensionID.isEmpty,
+              !action.isEmpty
         else {
             return (nil, ExtensionEngineError.invalidMessagePayload("Missing extensionId or action.").localizedDescription)
         }
@@ -120,7 +122,7 @@ public final class ExtensionMessageBus: ExtensionReplyHandling {
 
         case "runtime.getURL":
             let path = payload["path"] as? String ?? ""
-            let clean = path.hasPrefix("/") ? String(path.dropFirst()) : path
+            let clean = Self.normalizeRelativePath(path)
             return "\(ExtensionSchemeHandler.scheme)://\(extensionID)/\(clean)"
 
         case "runtime.getPlatformInfo":
@@ -172,8 +174,7 @@ public final class ExtensionMessageBus: ExtensionReplyHandling {
 
         case "tabs.sendMessage":
             let tabID = payload["tabId"] as? Int
-            let msgData = try JSONSerialization.data(withJSONObject: payload["message"] ?? [:])
-            let msgJSON = String(data: msgData, encoding: .utf8) ?? "{}"
+            let msgJSON = Self.serializeJSONFragment(payload["message"] ?? NSNull())
             return try await tabHost?.extensionSendMessageToTab(
                 tabID: tabID,
                 extensionID: extensionID,
@@ -183,19 +184,32 @@ public final class ExtensionMessageBus: ExtensionReplyHandling {
         // MARK: - chrome.scripting
         case "scripting.executeScript":
             let tabID = payload["tabId"] as? Int
-            let code = payload["code"] as? String ?? ""
-            let worldName = "prism.ext.\(extensionID)"
+            var code = payload["code"] as? String ?? ""
+            if code.isEmpty, let files = payload["files"] as? [String], !files.isEmpty,
+               let ext = try await registryStore.extension(withID: extensionID) {
+                code = Self.loadExtensionFiles(files, rootDirectoryPath: ext.rootDirectoryPath)
+            }
+            let requestedWorld = (payload["world"] as? String)?.uppercased()
+            let worldName = (requestedWorld == "MAIN") ? "MAIN" : "prism.ext.\(extensionID)"
             return try await tabHost?.extensionExecuteScript(tabID: tabID, worldName: worldName, code: code)
 
         case "scripting.insertCSS":
             let tabID = payload["tabId"] as? Int
-            let css = payload["css"] as? String ?? ""
+            var css = payload["css"] as? String ?? ""
+            if css.isEmpty, let files = payload["files"] as? [String], !files.isEmpty,
+               let ext = try await registryStore.extension(withID: extensionID) {
+                css = Self.loadExtensionFiles(files, rootDirectoryPath: ext.rootDirectoryPath)
+            }
             try await tabHost?.extensionInsertCSS(tabID: tabID, css: css)
             return true
 
         case "scripting.removeCSS":
             let tabID = payload["tabId"] as? Int
-            let css = payload["css"] as? String ?? ""
+            var css = payload["css"] as? String ?? ""
+            if css.isEmpty, let files = payload["files"] as? [String], !files.isEmpty,
+               let ext = try await registryStore.extension(withID: extensionID) {
+                css = Self.loadExtensionFiles(files, rootDirectoryPath: ext.rootDirectoryPath)
+            }
             try await tabHost?.extensionRemoveCSS(tabID: tabID, css: css)
             return true
 
@@ -339,5 +353,45 @@ public final class ExtensionMessageBus: ExtensionReplyHandling {
             return message
         }
         return ""
+    }
+
+    private static func normalizeRelativePath(_ rawPath: String) -> String {
+        var cleaned = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\", with: "/")
+        while cleaned.hasPrefix("./") {
+            cleaned = String(cleaned.dropFirst(2))
+        }
+        while cleaned.hasPrefix("/") {
+            cleaned = String(cleaned.dropFirst())
+        }
+        return cleaned
+    }
+
+    private static func loadExtensionFiles(_ files: [String], rootDirectoryPath: String) -> String {
+        let rootURL = URL(fileURLWithPath: rootDirectoryPath, isDirectory: true)
+        var combined = ""
+        for filePath in files {
+            let clean = normalizeRelativePath(filePath)
+            guard !clean.isEmpty, !clean.contains("..") else { continue }
+            let target = rootURL.appendingPathComponent(clean)
+            if let content = try? String(contentsOf: target, encoding: .utf8) {
+                combined += content + "\n"
+            }
+        }
+        return combined
+    }
+
+    private static func serializeJSONFragment(_ value: Any) -> String {
+        if JSONSerialization.isValidJSONObject(value),
+           let data = try? JSONSerialization.data(withJSONObject: value),
+           let str = String(data: data, encoding: .utf8) {
+            return str
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: [value]),
+           let str = String(data: data, encoding: .utf8),
+           str.count >= 2 {
+            return String(str.dropFirst().dropLast())
+        }
+        return "null"
     }
 }

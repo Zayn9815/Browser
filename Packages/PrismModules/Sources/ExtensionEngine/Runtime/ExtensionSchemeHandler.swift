@@ -42,18 +42,19 @@ public final class ExtensionSchemeHandler: NSObject, WKURLSchemeHandler {
                 }
 
                 let rawRelativePath = requestURL.path
-                let cleanRelative = rawRelativePath.hasPrefix("/") ? String(rawRelativePath.dropFirst()) : rawRelativePath
-                let resolvedRelative = cleanRelative.isEmpty ? "index.html" : cleanRelative
-
-                if resolvedRelative.contains("..") || resolvedRelative.contains("\0") || resolvedRelative.contains("\\") {
-                    self.failIfActive(urlSchemeTask, taskID: taskID, error: ExtensionEngineError.unsafeArchivePath(resolvedRelative))
+                if rawRelativePath.contains("..") || rawRelativePath.contains("\0") || rawRelativePath.contains("\\") {
+                    self.failIfActive(urlSchemeTask, taskID: taskID, error: ExtensionEngineError.unsafeArchivePath(rawRelativePath))
                     return
                 }
+                let cleanRelative = Self.normalizeRelativePath(rawRelativePath)
+                let resolvedRelative = cleanRelative.isEmpty ? "index.html" : cleanRelative
 
                 // Enforce web_accessible_resources when loaded from a non-extension origin
                 let originURL = mainDocURL ?? refererHeader.flatMap(URL.init(string:))
+                var isCrossOriginWebResource = false
                 if let originURL, originURL.scheme?.lowercased() != Self.scheme {
-                    if !Self.isWebAccessible(path: resolvedRelative, originURL: originURL, manifest: ext.manifest) {
+                    isCrossOriginWebResource = true
+                    if !Self.isWebAccessible(path: resolvedRelative, originURL: originURL, extensionRecord: ext) {
                         self.failIfActive(
                             urlSchemeTask,
                             taskID: taskID,
@@ -100,13 +101,16 @@ public final class ExtensionSchemeHandler: NSObject, WKURLSchemeHandler {
                 let csp = ext.manifest?.contentSecurityPolicy?.resolvedExtensionPagesPolicy
                     ?? "script-src 'self'; object-src 'self';"
 
-                let headers: [String: String] = [
+                var headers: [String: String] = [
                     "Content-Type": mimeType,
                     "Content-Length": "\(data.count)",
                     "X-Content-Type-Options": "nosniff",
                     "Content-Security-Policy": csp,
                     "Cache-Control": "no-store",
                 ]
+                if isCrossOriginWebResource {
+                    headers["Access-Control-Allow-Origin"] = "*"
+                }
 
                 guard let response = HTTPURLResponse(
                     url: requestURL,
@@ -143,6 +147,17 @@ public final class ExtensionSchemeHandler: NSObject, WKURLSchemeHandler {
         task.didFailWithError(error)
     }
 
+    private static func normalizeRelativePath(_ rawPath: String) -> String {
+        var cleaned = rawPath
+        while cleaned.hasPrefix("/") {
+            cleaned = String(cleaned.dropFirst())
+        }
+        while cleaned.hasPrefix("./") {
+            cleaned = String(cleaned.dropFirst(2))
+        }
+        return cleaned
+    }
+
     private static func containsSymlink(from rootURL: URL, to fileURL: URL) throws -> Bool {
         let fm = FileManager.default
         var current = fileURL
@@ -162,9 +177,15 @@ public final class ExtensionSchemeHandler: NSObject, WKURLSchemeHandler {
     private static func isWebAccessible(
         path: String,
         originURL: URL,
-        manifest: ExtensionManifest?
+        extensionRecord: InstalledExtension
     ) -> Bool {
-        guard let war = manifest?.webAccessibleResources else {
+        if extensionRecord.kind == .userScript,
+           let resources = extensionRecord.userScript?.resources {
+            if resources.contains(where: { $0.localFileName == path }) {
+                return true
+            }
+        }
+        guard let war = extensionRecord.manifest?.webAccessibleResources else {
             return false
         }
         switch war {
@@ -186,7 +207,7 @@ public final class ExtensionSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     private static func matchesResourceGlob(path: String, pattern: String) -> Bool {
-        let normalizedPattern = pattern.hasPrefix("/") ? String(pattern.dropFirst()) : pattern
+        let normalizedPattern = normalizeRelativePath(pattern)
         if normalizedPattern == "*" || normalizedPattern == "**/*" {
             return true
         }
