@@ -1,79 +1,13 @@
-import Photos
 import PhotosUI
 import PrismCore
-import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
-public enum VaultSortOrder: String, CaseIterable, Identifiable, Sendable {
-    case dateDescending = "Newest"
-    case nameAscending = "Name"
-    case sizeDescending = "Size"
-    case kindAscending = "Kind"
-
-    public var id: String { rawValue }
-}
-
-/// Streams picked photos and large 4K videos straight to disk via `FileRepresentation` (zero RAM spike).
-private struct VaultTransferableMedia: Transferable {
-    let tempFileURL: URL
-
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(importedContentType: .item) { received in
-            let tempDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("PrismVaultImport", isDirectory: true)
-            try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-            let originalName = received.file.lastPathComponent
-            let dest = tempDir.appendingPathComponent("\(UUID().uuidString)_\(originalName)")
-            if FileManager.default.fileExists(atPath: dest.path) {
-                try? FileManager.default.removeItem(at: dest)
-            }
-            try FileManager.default.copyItem(at: received.file, to: dest)
-            return VaultTransferableMedia(tempFileURL: dest)
-        }
-    }
-}
-
 public struct VaultBrowserView: View {
-    private let fileService: VaultFileService
-    @Bindable private var authService: BiometricAuthService
-    @Bindable private var audioCenter: BackgroundAudioCenter
+    @State private var viewModel: VaultBrowserViewModel
     @State private var themeEngine = PrismThemeEngine.shared
     private let onPlayMediaFile: ((URL, String) -> Void)?
     private let onDismiss: (() -> Void)?
-
-    @State private var isPrivateMode = false
-    @State private var currentRelativePath = ""
-    @State private var entries: [VaultEntryItem] = []
-    @State private var searchText = ""
-    @State private var sortOrder: VaultSortOrder = .dateDescending
-    @State private var isSelecting = false
-    @State private var selectedIDs: Set<String> = []
-    @State private var freeStorageLabel = ""
-
-    @State private var showNewFolderAlert = false
-    @State private var newFolderName = ""
-    @State private var renamingItem: VaultEntryItem?
-    @State private var renameText = ""
-    @State private var movingItem: VaultEntryItem?
-    @State private var availableFolders: [VaultEntryItem] = []
-    @State private var showSortSheet = false
-    @State private var showPINSetupAlert = false
-    @State private var pinSetupInput = ""
-
-    // Import & Cross-Vault Move state
-    @State private var showPhotosPicker = false
-    @State private var pickedPhotoItems: [PhotosPickerItem] = []
-    @State private var showFileImporter = false
-    @State private var showOppositeVaultPicker = false
-    @State private var oppositeVaultEntries: [VaultEntryItem] = []
-    @State private var pendingPhotoAssetIDsToDelete: [String] = []
-    @State private var showDeleteOriginalsPrompt = false
-
-    @State private var archiveProgress: Double?
-    @State private var archiveStatusMessage: String?
-    @State private var statusBanner: String?
-    @State private var errorBanner: String?
 
     public init(
         fileService: VaultFileService = .shared,
@@ -82,57 +16,37 @@ public struct VaultBrowserView: View {
         onPlayMediaFile: ((URL, String) -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
-        self.fileService = fileService
-        self.authService = authService
-        self.audioCenter = audioCenter
+        self._viewModel = State(
+            initialValue: VaultBrowserViewModel(
+                fileService: fileService,
+                authService: authService,
+                audioCenter: audioCenter
+            )
+        )
         self.onPlayMediaFile = onPlayMediaFile
         self.onDismiss = onDismiss
-    }
-
-    private var filteredEntries: [VaultEntryItem] {
-        let base: [VaultEntryItem]
-        if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            base = entries
-        } else {
-            let query = searchText.lowercased()
-            base = entries.filter { $0.name.lowercased().contains(query) }
-        }
-        return base.sorted { lhs, rhs in
-            if lhs.isDirectory != rhs.isDirectory {
-                return lhs.isDirectory && !rhs.isDirectory
-            }
-            switch sortOrder {
-            case .dateDescending:
-                return lhs.modifiedAt > rhs.modifiedAt
-            case .nameAscending:
-                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-            case .sizeDescending:
-                return lhs.byteSize > rhs.byteSize
-            case .kindAscending:
-                return lhs.kind.rawValue < rhs.kind.rawValue
-            }
-        }
-    }
-
-    private var breadcrumbSegments: [String] {
-        currentRelativePath.split(separator: "/").map(String.init)
-    }
-
-    private var isUnlockedForCurrentMode: Bool {
-        !isPrivateMode || authService.isPrivateUnlocked
-    }
-
-    private var reloadTaskKey: String {
-        "\(isPrivateMode)-\(currentRelativePath)-\(authService.isPrivateUnlocked)"
     }
 
     public var body: some View {
         let tokens = themeEngine.tokens
         NavigationStack {
-            Group {
-                if isPrivateMode && !authService.isPrivateUnlocked {
+            VStack(spacing: 0) {
+                // Pinned ABOVE VaultLockOverlayView so users are never trapped in a locked Private Vault
+                Picker("Vault Space", selection: $viewModel.isPrivateMode) {
+                    Text("Files Vault").tag(false)
+                    Text("Private Vault").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+                .onChange(of: viewModel.isPrivateMode) { _, _ in
+                    viewModel.handleVaultModeChanged()
+                }
+
+                if viewModel.isPrivateMode && !viewModel.authService.isPrivateUnlocked {
                     VaultLockOverlayView(
-                        authService: authService,
+                        authService: viewModel.authService,
                         title: "Private Vault Locked",
                         subtitle: "Authenticate with Face ID, Touch ID, or Passcode to access Private Vault."
                     )
@@ -142,299 +56,264 @@ public struct VaultBrowserView: View {
             }
             .background(PrismThemeBackdropView())
             .toolbarBackground(.hidden, for: .navigationBar)
-            .navigationTitle(isPrivateMode ? "Private Vault" : "Vault")
+            .navigationTitle(viewModel.isPrivateMode ? "Private Vault" : "Vault")
             .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $searchText, prompt: "Search files & folders")
+            .searchable(text: $viewModel.searchText, prompt: "Search files & folders")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if !currentRelativePath.isEmpty {
+                    if !viewModel.currentRelativePath.isEmpty {
                         Button {
-                            navigateUp()
+                            viewModel.navigateUp()
                         } label: {
                             Label("Up", systemImage: "chevron.left")
                         }
-                    } else if isPrivateMode && authService.isPrivateUnlocked {
+                    } else if viewModel.isPrivateMode && viewModel.authService.isPrivateUnlocked {
                         Button {
-                            authService.lock()
+                            viewModel.authService.lock()
                         } label: {
                             Label("Lock", systemImage: "lock.fill")
                         }
-                    } else if let onDismiss {
-                        Button("Done") {
-                            onDismiss()
-                        }
-                        .fontWeight(.semibold)
                     }
                 }
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if isUnlockedForCurrentMode {
+                    if viewModel.isUnlockedForCurrentMode {
                         importMenuButton
                     }
 
-                    Button {
-                        showSortSheet = true
-                    } label: {
-                        Image(systemName: "arrow.up.arrow.down.circle")
-                    }
+                    sortAndOptionsMenu
 
-                    if isUnlockedForCurrentMode {
-                        Button(isSelecting ? "Done" : "Select") {
+                    if viewModel.isUnlockedForCurrentMode {
+                        Button(viewModel.isSelecting ? "Cancel" : "Select") {
                             withAnimation(.snappy) {
-                                isSelecting.toggle()
-                                if !isSelecting {
-                                    selectedIDs.removeAll()
+                                viewModel.isSelecting.toggle()
+                                if !viewModel.isSelecting {
+                                    viewModel.selectedIDs.removeAll()
                                 }
                             }
                         }
                     }
+
+                    if let onDismiss {
+                        Button("Done", action: onDismiss)
+                            .fontWeight(.semibold)
+                    }
                 }
             }
-            .task(id: reloadTaskKey) {
-                await reloadDirectory()
+            .task(id: viewModel.reloadTaskKey) {
+                await viewModel.reloadDirectory()
             }
             .photosPicker(
-                isPresented: $showPhotosPicker,
-                selection: $pickedPhotoItems,
+                isPresented: $viewModel.showPhotosPicker,
+                selection: $viewModel.pickedPhotoItems,
                 maxSelectionCount: 25,
                 matching: .any(of: [.images, .videos]),
                 photoLibrary: .shared()
             )
-            .onChange(of: pickedPhotoItems) { _, newItems in
+            .onChange(of: viewModel.pickedPhotoItems) { _, newItems in
                 guard !newItems.isEmpty else { return }
-                Task { await importPickedPhotos(newItems) }
+                Task { await viewModel.importPickedPhotos(newItems) }
             }
             .fileImporter(
-                isPresented: $showFileImporter,
+                isPresented: $viewModel.showFileImporter,
                 allowedContentTypes: [.item],
                 allowsMultipleSelection: true
             ) { result in
                 switch result {
                 case .success(let urls):
-                    Task { await importExternalFiles(urls) }
+                    Task { await viewModel.importExternalFiles(urls) }
                 case .failure(let error):
-                    errorBanner = error.localizedDescription
+                    viewModel.errorBanner = error.localizedDescription
                 }
             }
-            .alert("Delete Originals from iOS Photos?", isPresented: $showDeleteOriginalsPrompt) {
+            .alert("Delete Originals from iOS Photos?", isPresented: $viewModel.showDeleteOriginalsPrompt) {
                 Button("Delete Originals", role: .destructive) {
-                    let ids = pendingPhotoAssetIDsToDelete
-                    pendingPhotoAssetIDsToDelete = []
-                    Task { await deleteOriginalPhotoAssets(identifiers: ids) }
+                    let ids = viewModel.pendingPhotoAssetIDsToDelete
+                    viewModel.pendingPhotoAssetIDsToDelete = []
+                    Task { await viewModel.deleteOriginalPhotoAssets(identifiers: ids) }
                 }
                 Button("Keep in Photos", role: .cancel) {
-                    pendingPhotoAssetIDsToDelete = []
+                    viewModel.pendingPhotoAssetIDsToDelete = []
                 }
             } message: {
-                Text("Your \(pendingPhotoAssetIDsToDelete.count) item(s) have been safely copied into Private Vault. Remove the original copies from iOS Photos?")
+                Text("Your \(viewModel.pendingPhotoAssetIDsToDelete.count) item(s) have been safely copied into Private Vault. Remove the original copies from iOS Photos?")
             }
-            .alert("New Folder", isPresented: $showNewFolderAlert) {
-                TextField("Folder name", text: $newFolderName)
+            .alert("New Folder", isPresented: $viewModel.showNewFolderAlert) {
+                TextField("Folder name", text: $viewModel.newFolderName)
                 Button("Create") {
-                    Task { await createFolder() }
+                    Task { await viewModel.createFolder() }
                 }
                 Button("Cancel", role: .cancel) {}
             }
             .alert("Rename Item", isPresented: Binding(
-                get: { renamingItem != nil },
-                set: { if !$0 { renamingItem = nil } }
+                get: { viewModel.renamingItem != nil },
+                set: { if !$0 { viewModel.renamingItem = nil } }
             )) {
-                TextField("New name", text: $renameText)
+                TextField("New name", text: $viewModel.renameText)
                 Button("Rename") {
-                    Task { await commitRename() }
+                    Task { await viewModel.commitRename() }
                 }
-                Button("Cancel", role: .cancel) { renamingItem = nil }
+                Button("Cancel", role: .cancel) { viewModel.renamingItem = nil }
             }
-            .alert("Configure Vault PIN", isPresented: $showPINSetupAlert) {
-                SecureField("4+ digits", text: $pinSetupInput)
-                    .keyboardType(.numberPad)
-                Button("Save PIN") {
-                    let candidatePIN = pinSetupInput
-                    pinSetupInput = ""
-                    Task { @MainActor in
-                        if !authService.isPrivateUnlocked {
-                            let ok = await authService.authenticate(reason: "Authenticate to configure your Private Vault PIN")
-                            guard ok else {
-                                errorBanner = authService.lastErrorMessage ?? "Authentication required to configure PIN."
-                                return
-                            }
-                        }
-                        if authService.configurePIN(candidatePIN) {
-                            showTemporaryStatus("Vault PIN saved.")
-                        } else {
-                            errorBanner = authService.lastErrorMessage ?? "Failed to save PIN."
-                        }
-                    }
+            .confirmationDialog(
+                "Delete item?",
+                isPresented: Binding(
+                    get: { viewModel.pendingDeleteItem != nil },
+                    set: { if !$0 { viewModel.pendingDeleteItem = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: viewModel.pendingDeleteItem
+            ) { item in
+                Button("Delete", role: .destructive) {
+                    viewModel.pendingDeleteItem = nil
+                    Task { await viewModel.deleteItem(item) }
                 }
-                if authService.hasConfiguredPIN {
-                    Button("Remove PIN", role: .destructive) {
-                        pinSetupInput = ""
-                        Task { @MainActor in
-                            if !authService.isPrivateUnlocked {
-                                let ok = await authService.authenticate(reason: "Authenticate to remove your Private Vault PIN")
-                                guard ok else {
-                                    errorBanner = authService.lastErrorMessage ?? "Authentication required to remove PIN."
-                                    return
-                                }
-                            }
-                            if authService.removeConfiguredPIN() {
-                                showTemporaryStatus("Vault PIN removed.")
-                            } else {
-                                errorBanner = authService.lastErrorMessage ?? "Failed to remove PIN."
-                            }
-                        }
-                    }
+                Button("Cancel", role: .cancel) {
+                    viewModel.pendingDeleteItem = nil
                 }
-                Button("Cancel", role: .cancel) { pinSetupInput = "" }
+            } message: { item in
+                Text("This permanently deletes “\(item.name)” from \(item.isPrivate ? "Private Vault" : "Files Vault").")
             }
-            .sheet(isPresented: $showSortSheet) {
+            .confirmationDialog(
+                "Delete \(viewModel.selectedIDs.count) selected item(s)?",
+                isPresented: $viewModel.showDeleteSelectedConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Delete Selected", role: .destructive) {
+                    Task { await viewModel.deleteSelected() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This permanently removes the selected items from \(viewModel.isPrivateMode ? "Private Vault" : "Files Vault").")
+            }
+            .confirmationDialog(
+                "Extract archive?",
+                isPresented: Binding(
+                    get: { viewModel.pendingExtractItem != nil },
+                    set: { if !$0 { viewModel.pendingExtractItem = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: viewModel.pendingExtractItem
+            ) { item in
+                Button("Extract Here") {
+                    viewModel.pendingExtractItem = nil
+                    Task { await viewModel.extractItem(item) }
+                }
+                Button("Cancel", role: .cancel) {
+                    viewModel.pendingExtractItem = nil
+                }
+            } message: { item in
+                Text("Extract “\(item.name)” into a new folder in the current directory?")
+            }
+            .sheet(isPresented: $viewModel.showPINSetupSheet) {
                 NavigationStack {
-                    List {
-                        Section("Sort Files By") {
-                            ForEach(VaultSortOrder.allCases) { option in
-                                Button {
-                                    sortOrder = option
-                                    showSortSheet = false
-                                } label: {
-                                    HStack {
-                                        Text(option.rawValue)
-                                        Spacer()
-                                        if sortOrder == option {
-                                            Image(systemName: "checkmark")
-                                                .foregroundStyle(tokens.accent)
-                                        }
-                                    }
+                    VaultPINSetupView(authService: viewModel.authService)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("Done") {
+                                    viewModel.showPINSetupSheet = false
                                 }
-                                .foregroundStyle(.primary)
+                                .fontWeight(.semibold)
                             }
                         }
-
-                        Section("Private Vault Security") {
-                            Button(authService.hasConfiguredPIN ? "Change or Remove Custom PIN" : "Set Fallback Vault PIN") {
-                                showSortSheet = false
-                                showPINSetupAlert = true
-                            }
-                        }
-                    }
-                    .navigationTitle("Vault Options")
-                    .navigationBarTitleDisplayMode(.inline)
                 }
-                .presentationDetents([.medium])
+                .prismThemedSheetChrome()
             }
-            .sheet(item: $movingItem) { item in
-                NavigationStack {
-                    List {
-                        Section("Move Within \(isPrivateMode ? "Private Vault" : "Files Vault")") {
-                            Button {
-                                Task { await commitMove(item: item, targetFolder: "") }
-                            } label: {
-                                Label("Vault Root", systemImage: "internaldrive")
-                            }
-                            ForEach(availableFolders.filter { $0.relativePath != item.relativePath && !$0.relativePath.hasPrefix(item.relativePath + "/") }) { folder in
-                                Button {
-                                    Task { await commitMove(item: item, targetFolder: folder.relativePath) }
-                                } label: {
-                                    Label(folder.relativePath, systemImage: "folder.fill")
-                                }
-                            }
-                        }
-
-                        Section("Move Across Vaults") {
-                            Button {
-                                movingItem = nil
-                                Task { await moveAcrossVaults(items: [item], toPrivate: !item.isPrivate) }
-                            } label: {
-                                Label(
-                                    item.isPrivate ? "Move to Files Vault" : "Move to Private Vault",
-                                    systemImage: item.isPrivate ? "folder.badge.person.crop" : "lock.shield.fill"
-                                )
-                            }
-                        }
+            .sheet(item: $viewModel.movingItem) { item in
+                VaultFolderPickerSheet(
+                    item: item,
+                    isPrivateMode: viewModel.isPrivateMode,
+                    availableFolders: viewModel.availableFolders,
+                    onSelectFolder: { targetFolder in
+                        Task { await viewModel.commitMove(item: item, targetFolder: targetFolder) }
+                    },
+                    onMoveAcrossVaults: {
+                        viewModel.movingItem = nil
+                        Task { await viewModel.moveAcrossVaults(items: [item], toPrivate: !item.isPrivate) }
+                    },
+                    onCancel: {
+                        viewModel.movingItem = nil
                     }
-                    .navigationTitle("Move “\(item.name)”")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { movingItem = nil }
-                        }
-                    }
-                }
-                .presentationDetents([.medium, .large])
+                )
             }
-            .sheet(isPresented: $showOppositeVaultPicker) {
-                NavigationStack {
-                    List {
-                        if oppositeVaultEntries.isEmpty {
-                            ContentUnavailableView(
-                                isPrivateMode ? "Files Vault is Empty" : "Private Vault is Empty",
-                                systemImage: "folder"
-                            )
-                        } else {
-                            ForEach(oppositeVaultEntries) { item in
-                                Button {
-                                    showOppositeVaultPicker = false
-                                    Task { await moveAcrossVaults(items: [item], toPrivate: isPrivateMode) }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: iconName(for: item))
-                                            .foregroundStyle(tokens.accent)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(item.name)
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            Text(item.isDirectory
-                                                ? "Folder"
-                                                : ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            .sheet(isPresented: $viewModel.showOppositeVaultPicker) {
+                VaultCrossMoveSheet(
+                    isPrivateMode: viewModel.isPrivateMode,
+                    entries: viewModel.oppositeVaultEntries,
+                    accentColor: tokens.accent,
+                    onSelectItem: { item in
+                        viewModel.showOppositeVaultPicker = false
+                        Task { await viewModel.moveAcrossVaults(items: [item], toPrivate: viewModel.isPrivateMode) }
+                    },
+                    onCancel: {
+                        viewModel.showOppositeVaultPicker = false
                     }
-                    .navigationTitle(isPrivateMode ? "Move from Files Vault" : "Move from Private Vault")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { showOppositeVaultPicker = false }
-                        }
-                    }
-                }
-                .presentationDetents([.medium, .large])
+                )
             }
         }
         .tint(tokens.accent)
     }
 
+    private var sortAndOptionsMenu: some View {
+        Menu {
+            Section("Sort Files By") {
+                ForEach(VaultSortOrder.allCases) { option in
+                    Button {
+                        viewModel.sortOrder = option
+                    } label: {
+                        if viewModel.sortOrder == option {
+                            Label(option.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(option.rawValue)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Button {
+                viewModel.showPINSetupSheet = true
+            } label: {
+                Label(
+                    viewModel.authService.hasConfiguredPIN ? "Change or Remove Vault PIN" : "Set Fallback Vault PIN",
+                    systemImage: "key.fill"
+                )
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down.circle")
+        }
+        .accessibilityLabel("Sort and Vault Options")
+    }
+
     private var importMenuButton: some View {
         Menu {
             Button {
-                showPhotosPicker = true
+                viewModel.showPhotosPicker = true
             } label: {
                 Label("Import from Photos & Videos", systemImage: "photo.on.rectangle.angled")
             }
 
             Button {
-                showFileImporter = true
+                viewModel.showFileImporter = true
             } label: {
                 Label("Import from iOS Files", systemImage: "doc.badge.plus")
             }
 
             Button {
-                Task { await openOppositeVaultPicker() }
+                Task { await viewModel.openOppositeVaultPicker() }
             } label: {
                 Label(
-                    isPrivateMode ? "Move from Files Vault" : "Move from Private Vault",
-                    systemImage: isPrivateMode ? "lock.doc.fill" : "folder.fill"
+                    viewModel.isPrivateMode ? "Move from Files Vault" : "Move from Private Vault",
+                    systemImage: viewModel.isPrivateMode ? "lock.doc.fill" : "folder.fill"
                 )
             }
 
             Divider()
 
             Button {
-                newFolderName = ""
-                showNewFolderAlert = true
+                viewModel.newFolderName = ""
+                viewModel.showNewFolderAlert = true
             } label: {
                 Label("New Folder", systemImage: "folder.badge.plus")
             }
@@ -447,31 +326,17 @@ public struct VaultBrowserView: View {
 
     private func vaultContentList(tokens: PrismThemeTokens) -> some View {
         VStack(spacing: 0) {
-            Picker("Vault Space", selection: $isPrivateMode) {
-                Text("Files Vault").tag(false)
-                Text("Private Vault").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 6)
-            .onChange(of: isPrivateMode) { _, _ in
-                currentRelativePath = ""
-                selectedIDs.removeAll()
-                isSelecting = false
-            }
-
-            if !breadcrumbSegments.isEmpty {
+            if !viewModel.breadcrumbSegments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        Button("Vault") { currentRelativePath = "" }
+                        Button("Vault") { viewModel.currentRelativePath = "" }
                             .font(.caption.weight(.semibold))
-                        ForEach(Array(breadcrumbSegments.enumerated()), id: \.offset) { idx, part in
+                        ForEach(Array(viewModel.breadcrumbSegments.enumerated()), id: \.offset) { idx, part in
                             Image(systemName: "chevron.right")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                             Button(part) {
-                                currentRelativePath = breadcrumbSegments.prefix(idx + 1).joined(separator: "/")
+                                viewModel.currentRelativePath = viewModel.breadcrumbSegments.prefix(idx + 1).joined(separator: "/")
                             }
                             .font(.caption.weight(.semibold))
                         }
@@ -481,9 +346,9 @@ public struct VaultBrowserView: View {
                 }
             }
 
-            if let progress = archiveProgress {
+            if let progress = viewModel.archiveProgress {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(archiveStatusMessage ?? "Processing…")
+                    Text(viewModel.archiveStatusMessage ?? "Processing…")
                         .font(.caption.weight(.medium))
                     ProgressView(value: progress)
                         .tint(tokens.accent)
@@ -492,7 +357,7 @@ public struct VaultBrowserView: View {
                 .padding(.vertical, 8)
             }
 
-            if let statusBanner {
+            if let statusBanner = viewModel.statusBanner {
                 Text(statusBanner)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(tokens.accent)
@@ -500,7 +365,7 @@ public struct VaultBrowserView: View {
                     .padding(.vertical, 4)
             }
 
-            if let errorBanner {
+            if let errorBanner = viewModel.errorBanner {
                 Text(errorBanner)
                     .font(.caption)
                     .foregroundStyle(.red)
@@ -510,18 +375,18 @@ public struct VaultBrowserView: View {
 
             List {
                 Section {
-                    if filteredEntries.isEmpty {
+                    if viewModel.filteredEntries.isEmpty {
                         VStack(spacing: 14) {
                             ContentUnavailableView(
-                                isPrivateMode ? "Private Vault is Empty" : "No Files Yet",
-                                systemImage: isPrivateMode ? "lock.doc" : "folder",
-                                description: Text(isPrivateMode
+                                viewModel.isPrivateMode ? "Private Vault is Empty" : "No Files Yet",
+                                systemImage: viewModel.isPrivateMode ? "lock.doc" : "folder",
+                                description: Text(viewModel.isPrivateMode
                                     ? "Import photos, videos, or files here to hide them from iOS Files and backups."
                                     : "Downloads, imported media, and saved .webarchive pages appear here and in the iOS Files app.")
                             )
                             HStack(spacing: 10) {
                                 Button {
-                                    showPhotosPicker = true
+                                    viewModel.showPhotosPicker = true
                                 } label: {
                                     Label("Import Photos", systemImage: "photo.on.rectangle")
                                         .font(.caption.weight(.semibold))
@@ -530,7 +395,7 @@ public struct VaultBrowserView: View {
                                 .tint(tokens.accent)
 
                                 Button {
-                                    showFileImporter = true
+                                    viewModel.showFileImporter = true
                                 } label: {
                                     Label("Import Files", systemImage: "doc.badge.plus")
                                         .font(.caption.weight(.semibold))
@@ -539,49 +404,50 @@ public struct VaultBrowserView: View {
                             }
                             .padding(.bottom, 8)
                         }
+                        .prismGlassListRow()
                     } else {
-                        ForEach(filteredEntries) { item in
+                        ForEach(viewModel.filteredEntries) { item in
                             vaultRow(for: item, tokens: tokens)
                                 .prismGlassListRow()
                         }
                     }
                 } footer: {
-                    if !freeStorageLabel.isEmpty {
-                        Text("\(filteredEntries.count) item(s) • \(freeStorageLabel) available on iPhone")
+                    if !viewModel.freeStorageLabel.isEmpty {
+                        Text("\(viewModel.filteredEntries.count) item(s) • \(viewModel.freeStorageLabel) available on iPhone")
                     }
                 }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .refreshable {
-                await reloadDirectory()
+                await viewModel.reloadDirectory()
             }
 
-            if isSelecting && !selectedIDs.isEmpty {
+            if viewModel.isSelecting && !viewModel.selectedIDs.isEmpty {
                 GlassEffectContainer(spacing: 10) {
                     HStack(spacing: 10) {
                         Button {
-                            let targets = entries.filter { selectedIDs.contains($0.id) }
-                            Task { await moveAcrossVaults(items: targets, toPrivate: !isPrivateMode) }
+                            let targets = viewModel.entries.filter { viewModel.selectedIDs.contains($0.id) }
+                            Task { await viewModel.moveAcrossVaults(items: targets, toPrivate: !viewModel.isPrivateMode) }
                         } label: {
                             Label(
-                                isPrivateMode ? "To Files" : "To Private",
-                                systemImage: isPrivateMode ? "folder.fill" : "lock.shield.fill"
+                                viewModel.isPrivateMode ? "To Files" : "To Private",
+                                systemImage: viewModel.isPrivateMode ? "folder.fill" : "lock.shield.fill"
                             )
                             .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.glass)
 
                         Button {
-                            Task { await compressSelected() }
+                            Task { await viewModel.compressSelected() }
                         } label: {
-                            Label("Zip (\(selectedIDs.count))", systemImage: "archivebox.fill")
+                            Label("Zip (\(viewModel.selectedIDs.count))", systemImage: "archivebox.fill")
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.glass)
 
                         Button(role: .destructive) {
-                            Task { await deleteSelected() }
+                            viewModel.showDeleteSelectedConfirm = true
                         } label: {
                             Label("Delete", systemImage: "trash.fill")
                                 .font(.caption.weight(.semibold))
@@ -598,60 +464,58 @@ public struct VaultBrowserView: View {
     @ViewBuilder
     private func vaultRow(for item: VaultEntryItem, tokens: PrismThemeTokens) -> some View {
         HStack(spacing: 12) {
-            if isSelecting {
-                Image(systemName: selectedIDs.contains(item.id) ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selectedIDs.contains(item.id) ? tokens.accent : .secondary)
-            }
-
-            Image(systemName: iconName(for: item))
-                .font(.title3)
-                .foregroundStyle(item.isDirectory ? .blue : tokens.accent)
-                .frame(width: 28)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.name)
-                    .font(.body.weight(.medium))
-                    .lineLimit(1)
-                HStack(spacing: 8) {
-                    if !item.isDirectory {
-                        Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
-                    } else {
-                        Text("Folder")
+            Button {
+                handleRowTap(item)
+            } label: {
+                HStack(spacing: 12) {
+                    if viewModel.isSelecting {
+                        Image(systemName: viewModel.selectedIDs.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(viewModel.selectedIDs.contains(item.id) ? tokens.accent : .secondary)
                     }
-                    Text("•")
-                    Text(item.modifiedAt, style: .date)
+
+                    Image(systemName: VaultBrowserViewModel.iconName(for: item))
+                        .font(.title3)
+                        .foregroundStyle(item.isDirectory ? .blue : tokens.accent)
+                        .frame(width: 28)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        HStack(spacing: 8) {
+                            if !item.isDirectory {
+                                Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
+                            } else {
+                                Text("Folder")
+                            }
+                            Text("•")
+                            Text(item.modifiedAt, style: .date)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 4)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
-            Spacer(minLength: 4)
-
-            if !isSelecting && !item.isDirectory {
+            if !viewModel.isSelecting && !item.isDirectory {
                 ShareLink(item: item.url) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.subheadline)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if isSelecting {
-                if selectedIDs.contains(item.id) {
-                    selectedIDs.remove(item.id)
-                } else {
-                    selectedIDs.insert(item.id)
-                }
-            } else if item.isDirectory {
-                currentRelativePath = item.relativePath
-            } else {
-                openItem(item)
+                .accessibilityLabel("Share \(item.name)")
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             Button {
-                Task { await moveAcrossVaults(items: [item], toPrivate: !item.isPrivate) }
+                Task { await viewModel.moveAcrossVaults(items: [item], toPrivate: !item.isPrivate) }
             } label: {
                 Label(
                     item.isPrivate ? "Files Vault" : "Private Vault",
@@ -662,7 +526,7 @@ public struct VaultBrowserView: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
-                Task { await deleteItem(item) }
+                viewModel.pendingDeleteItem = item
             } label: {
                 Label("Delete", systemImage: "trash")
             }
@@ -670,7 +534,7 @@ public struct VaultBrowserView: View {
         .contextMenu {
             if item.kind == .audio || item.kind == .video {
                 Button {
-                    audioCenter.playFile(at: item.url, title: item.name)
+                    viewModel.audioCenter.playFile(at: item.url, title: item.name)
                 } label: {
                     Label("Play Background Audio", systemImage: "headphones")
                 }
@@ -678,14 +542,14 @@ public struct VaultBrowserView: View {
 
             if !item.isDirectory && item.url.pathExtension.lowercased() == "zip" {
                 Button {
-                    Task { await extractItem(item) }
+                    viewModel.pendingExtractItem = item
                 } label: {
                     Label("Extract Here", systemImage: "archivebox.fill")
                 }
             }
 
             Button {
-                Task { await moveAcrossVaults(items: [item], toPrivate: !item.isPrivate) }
+                Task { await viewModel.moveAcrossVaults(items: [item], toPrivate: !item.isPrivate) }
             } label: {
                 Label(
                     item.isPrivate ? "Move to Files Vault" : "Move to Private Vault",
@@ -695,24 +559,21 @@ public struct VaultBrowserView: View {
 
             if !item.isDirectory && (item.kind == .image || item.kind == .video) {
                 Button {
-                    Task { await saveToPhotoLibrary(item) }
+                    Task { await viewModel.saveToPhotoLibrary(item) }
                 } label: {
                     Label("Save to Photos", systemImage: "square.and.arrow.down")
                 }
             }
 
             Button {
-                renameText = item.name
-                renamingItem = item
+                viewModel.renameText = item.name
+                viewModel.renamingItem = item
             } label: {
                 Label("Rename", systemImage: "pencil")
             }
 
             Button {
-                Task {
-                    availableFolders = (try? await fileService.listAllFolders(isPrivate: isPrivateMode)) ?? []
-                    movingItem = item
-                }
+                Task { await viewModel.prepareMoveSheet(for: item) }
             } label: {
                 Label("Move to Folder", systemImage: "folder")
             }
@@ -724,208 +585,20 @@ public struct VaultBrowserView: View {
             }
 
             Button(role: .destructive) {
-                Task { await deleteItem(item) }
+                viewModel.pendingDeleteItem = item
             } label: {
                 Label("Delete", systemImage: "trash")
             }
         }
     }
 
-    // MARK: - Import, Cross-Vault Move & Photos Export
-
-    private func importPickedPhotos(_ items: [PhotosPickerItem]) async {
-        pickedPhotoItems = []
-        errorBanner = nil
-        statusBanner = nil
-        archiveStatusMessage = "Importing \(items.count) media item(s)…"
-        archiveProgress = 0.05
-
-        var importedCount = 0
-        var assetIDs: [String] = []
-        let total = Double(max(1, items.count))
-
-        for (index, pickerItem) in items.enumerated() {
-            do {
-                if let transferable = try await pickerItem.loadTransferable(type: VaultTransferableMedia.self) {
-                    let rawName = transferable.tempFileURL.lastPathComponent
-                    let cleanName: String
-                    if let underscoreIdx = rawName.firstIndex(of: "_"), rawName.distance(from: rawName.startIndex, to: underscoreIdx) == 36 {
-                        cleanName = String(rawName[rawName.index(after: underscoreIdx)...])
-                    } else {
-                        cleanName = rawName
-                    }
-                    _ = try await fileService.importExternalFile(
-                        from: transferable.tempFileURL,
-                        preferredFilename: cleanName,
-                        intoFolderRelativePath: currentRelativePath,
-                        isPrivate: isPrivateMode,
-                        deleteSourceIfTemporary: true
-                    )
-                    importedCount += 1
-                    if let assetID = pickerItem.itemIdentifier {
-                        assetIDs.append(assetID)
-                    }
-                }
-            } catch {
-                errorBanner = error.localizedDescription
-                PrismLogCenter.record(.error, category: .vault, "Photo import failed: \(error.localizedDescription)")
-            }
-            archiveProgress = Double(index + 1) / total
-        }
-
-        archiveProgress = nil
-        archiveStatusMessage = nil
-        await reloadDirectory()
-
-        if importedCount > 0 {
-            showTemporaryStatus("Imported \(importedCount) item(s) to \(isPrivateMode ? "Private Vault" : "Files Vault")")
-            if isPrivateMode && !assetIDs.isEmpty {
-                pendingPhotoAssetIDsToDelete = assetIDs
-                showDeleteOriginalsPrompt = true
-            }
-        }
-    }
-
-    private func importExternalFiles(_ urls: [URL]) async {
-        errorBanner = nil
-        statusBanner = nil
-        archiveStatusMessage = "Importing \(urls.count) file(s)…"
-        archiveProgress = 0.05
-
-        var importedCount = 0
-        let total = Double(max(1, urls.count))
-
-        for (index, url) in urls.enumerated() {
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer {
-                if accessed { url.stopAccessingSecurityScopedResource() }
-            }
-            do {
-                _ = try await fileService.importExternalFile(
-                    from: url,
-                    preferredFilename: url.lastPathComponent,
-                    intoFolderRelativePath: currentRelativePath,
-                    isPrivate: isPrivateMode,
-                    deleteSourceIfTemporary: false
-                )
-                importedCount += 1
-            } catch {
-                errorBanner = error.localizedDescription
-                PrismLogCenter.record(.error, category: .vault, "File import failed: \(error.localizedDescription)")
-            }
-            archiveProgress = Double(index + 1) / total
-        }
-
-        archiveProgress = nil
-        archiveStatusMessage = nil
-        await reloadDirectory()
-
-        if importedCount > 0 {
-            showTemporaryStatus("Imported \(importedCount) file(s) to \(isPrivateMode ? "Private Vault" : "Files Vault")")
-        }
-    }
-
-    private func openOppositeVaultPicker() async {
-        let sourceIsPrivate = !isPrivateMode
-        if sourceIsPrivate && !authService.isPrivateUnlocked {
-            let ok = await authService.authenticate()
-            guard ok else { return }
-        }
-        oppositeVaultEntries = (try? await fileService.listDirectory(relativePath: "", isPrivate: sourceIsPrivate)) ?? []
-        showOppositeVaultPicker = true
-    }
-
-    private func moveAcrossVaults(items: [VaultEntryItem], toPrivate: Bool) async {
-        guard !items.isEmpty else { return }
-        if toPrivate && !authService.isPrivateUnlocked {
-            let ok = await authService.authenticate()
-            guard ok else { return }
-        }
-        errorBanner = nil
-        var movedCount = 0
-        for item in items {
-            do {
-                _ = try await fileService.moveAcrossVaults(
-                    relativePath: item.relativePath,
-                    fromPrivate: item.isPrivate,
-                    toPrivate: toPrivate,
-                    destinationFolderRelativePath: toPrivate == isPrivateMode ? currentRelativePath : ""
-                )
-                movedCount += 1
-            } catch {
-                errorBanner = error.localizedDescription
-                PrismLogCenter.record(.error, category: .vault, "Cross-vault move failed: \(error.localizedDescription)")
-            }
-        }
-        selectedIDs.removeAll()
-        isSelecting = false
-        await reloadDirectory()
-        if movedCount > 0 {
-            showTemporaryStatus("Moved \(movedCount) item(s) to \(toPrivate ? "Private Vault" : "Files Vault")")
-        }
-    }
-
-    private func deleteOriginalPhotoAssets(identifiers: [String]) async {
-        guard !identifiers.isEmpty else { return }
-        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        guard status == .authorized || status == .limited else {
-            errorBanner = "Photos permission required to delete original items."
-            return
-        }
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
-        guard assets.count > 0 else { return }
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest.deleteAssets(assets)
-            }
-            showTemporaryStatus("Removed original item(s) from iOS Photos")
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    private func saveToPhotoLibrary(_ item: VaultEntryItem) async {
-        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard status == .authorized || status == .limited else {
-            errorBanner = "Allow Photos access in iOS Settings to save media."
-            return
-        }
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                if item.kind == .video {
-                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: item.url)
-                } else {
-                    PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: item.url)
-                }
-            }
-            showTemporaryStatus("Saved \(item.name) to iOS Photos")
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    private func showTemporaryStatus(_ message: String) {
-        statusBanner = message
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(3.0))
-            if statusBanner == message {
-                statusBanner = nil
-            }
-        }
-    }
-
-    // MARK: - Existing Helpers
-
-    private func iconName(for item: VaultEntryItem) -> String {
-        if item.isDirectory { return "folder.fill" }
-        switch item.kind {
-        case .video: return "film.fill"
-        case .audio: return "music.note"
-        case .archive: return "doc.zipper"
-        case .document: return "doc.text.fill"
-        case .image: return "photo.fill"
-        case .webArchive: return "globe"
-        case .binary: return "doc.fill"
+    private func handleRowTap(_ item: VaultEntryItem) {
+        if viewModel.isSelecting {
+            viewModel.toggleSelection(for: item)
+        } else if item.isDirectory {
+            viewModel.currentRelativePath = item.relativePath
+        } else {
+            openItem(item)
         }
     }
 
@@ -935,139 +608,16 @@ public struct VaultBrowserView: View {
             if let onPlayMediaFile {
                 onPlayMediaFile(item.url, item.name)
             } else {
-                audioCenter.playFile(at: item.url, title: item.name)
+                viewModel.audioCenter.playFile(at: item.url, title: item.name)
             }
         case .audio:
-            audioCenter.playFile(at: item.url, title: item.name)
+            viewModel.audioCenter.playFile(at: item.url, title: item.name)
         case .archive where item.url.pathExtension.lowercased() == "zip":
-            Task { await extractItem(item) }
+            viewModel.pendingExtractItem = item
         default:
             if let onPlayMediaFile {
                 onPlayMediaFile(item.url, item.name)
             }
         }
-    }
-
-    private func navigateUp() {
-        var parts = breadcrumbSegments
-        guard !parts.isEmpty else { return }
-        parts.removeLast()
-        currentRelativePath = parts.joined(separator: "/")
-    }
-
-    private func reloadDirectory() async {
-        if isPrivateMode && !authService.isPrivateUnlocked {
-            entries = []
-            return
-        }
-        errorBanner = nil
-        do {
-            entries = try await fileService.listDirectory(relativePath: currentRelativePath, isPrivate: isPrivateMode)
-            let freeBytes = try fileService.availableDiskBytes()
-            freeStorageLabel = ByteCountFormatter.string(fromByteCount: freeBytes, countStyle: .file)
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    private func createFolder() async {
-        do {
-            _ = try await fileService.createFolder(
-                named: newFolderName,
-                inRelativePath: currentRelativePath,
-                isPrivate: isPrivateMode
-            )
-            await reloadDirectory()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    private func commitRename() async {
-        guard let item = renamingItem else { return }
-        renamingItem = nil
-        do {
-            _ = try await fileService.renameItem(
-                relativePath: item.relativePath,
-                to: renameText,
-                isPrivate: isPrivateMode
-            )
-            await reloadDirectory()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    private func commitMove(item: VaultEntryItem, targetFolder: String) async {
-        movingItem = nil
-        do {
-            _ = try await fileService.moveItem(
-                relativePath: item.relativePath,
-                toFolderRelativePath: targetFolder,
-                isPrivate: isPrivateMode
-            )
-            await reloadDirectory()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    private func deleteItem(_ item: VaultEntryItem) async {
-        do {
-            try await fileService.deleteVaultFile(relativePath: item.relativePath, isPrivate: isPrivateMode)
-            await reloadDirectory()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    private func deleteSelected() async {
-        let targets = entries.filter { selectedIDs.contains($0.id) }
-        for item in targets {
-            try? await fileService.deleteVaultFile(relativePath: item.relativePath, isPrivate: isPrivateMode)
-        }
-        selectedIDs.removeAll()
-        isSelecting = false
-        await reloadDirectory()
-    }
-
-    private func compressSelected() async {
-        let targets = entries.filter { selectedIDs.contains($0.id) }.map(\.url)
-        guard !targets.isEmpty else { return }
-        archiveStatusMessage = "Compressing \(targets.count) item(s)…"
-        archiveProgress = 0.25
-        do {
-            let root = try fileService.vaultRootURL(isPrivate: isPrivateMode)
-            let currentDir = currentRelativePath.isEmpty
-                ? root
-                : root.appendingPathComponent(currentRelativePath, isDirectory: true)
-            _ = try await fileService.compressItems(targets, archiveName: "PrismArchive", in: currentDir)
-            archiveProgress = 1.0
-            selectedIDs.removeAll()
-            isSelecting = false
-            await reloadDirectory()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-        archiveProgress = nil
-        archiveStatusMessage = nil
-    }
-
-    private func extractItem(_ item: VaultEntryItem) async {
-        archiveStatusMessage = "Extracting \(item.name)…"
-        archiveProgress = 0.0
-        do {
-            let destFolder = item.url.deletingLastPathComponent()
-                .appendingPathComponent(item.url.deletingPathExtension().lastPathComponent, isDirectory: true)
-            let stream = try await fileService.extractArchive(at: item.url, destinationFolder: destFolder)
-            for try await fraction in stream {
-                archiveProgress = fraction
-            }
-            await reloadDirectory()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-        archiveProgress = nil
-        archiveStatusMessage = nil
     }
 }

@@ -11,6 +11,7 @@ public struct VaultLockOverlayView: View {
     @State private var pinInput = ""
     @State private var showPINPad = false
     @State private var isAuthenticating = false
+    @FocusState private var isPINFieldFocused: Bool
 
     public init(
         authService: BiometricAuthService,
@@ -22,6 +23,10 @@ public struct VaultLockOverlayView: View {
         self.title = title
         self.subtitle = subtitle
         self.onUnlocked = onUnlocked
+    }
+
+    private var isPINEmpty: Bool {
+        pinInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public var body: some View {
@@ -55,15 +60,17 @@ public struct VaultLockOverlayView: View {
                     VStack(spacing: 12) {
                         SecureField("Enter Vault PIN", text: $pinInput)
                             .keyboardType(.numberPad)
-                            .textFieldStyle(.roundedBorder)
+                            .textContentType(.password)
                             .multilineTextAlignment(.center)
+                            .foregroundStyle(tokens.primaryText)
+                            .focused($isPINFieldFocused)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .prismGlassCard(cornerRadius: 14)
                             .frame(maxWidth: 220)
 
                         Button {
-                            if authService.unlockWithPIN(pinInput) {
-                                pinInput = ""
-                                onUnlocked?()
-                            }
+                            submitPIN()
                         } label: {
                             Text("Unlock with PIN")
                                 .font(.headline)
@@ -71,6 +78,7 @@ public struct VaultLockOverlayView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
                         }
+                        .disabled(isPINEmpty)
                         .buttonStyle(.glassProminent)
                         .tint(tokens.accent)
                     }
@@ -96,6 +104,7 @@ public struct VaultLockOverlayView: View {
                     Button(showPINPad ? "Use \(authService.biometryLabel)" : "Use Custom PIN") {
                         withAnimation(.snappy) {
                             showPINPad.toggle()
+                            isPINFieldFocused = showPINPad
                         }
                     }
                     .foregroundStyle(tokens.primaryText)
@@ -106,6 +115,24 @@ public struct VaultLockOverlayView: View {
             .frame(maxWidth: 340)
             .prismGlassCard(cornerRadius: 28, prominent: true)
             .padding(.horizontal, 20)
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") {
+                    isPINFieldFocused = false
+                }
+                .fontWeight(.semibold)
+            }
+        }
+    }
+
+    private func submitPIN() {
+        guard !isPINEmpty else { return }
+        isPINFieldFocused = false
+        if authService.unlockWithPIN(pinInput) {
+            pinInput = ""
+            onUnlocked?()
         }
     }
 
