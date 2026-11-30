@@ -39,6 +39,30 @@ public actor ExtensionRegistryStore {
         return existing
     }
 
+    public func setHostAccessMode(_ mode: HostAccessMode, id: String) throws -> InstalledExtension {
+        var map = try loadMap()
+        guard var existing = map[id] else {
+            throw ExtensionEngineError.extensionNotFound(id)
+        }
+        existing.hostAccessMode = mode
+        existing.updatedAt = Date()
+        map[id] = existing
+        try persist(map)
+        return existing
+    }
+
+    public func setAllowInIncognito(_ allow: Bool, id: String) throws -> InstalledExtension {
+        var map = try loadMap()
+        guard var existing = map[id] else {
+            throw ExtensionEngineError.extensionNotFound(id)
+        }
+        existing.allowInIncognito = allow
+        existing.updatedAt = Date()
+        map[id] = existing
+        try persist(map)
+        return existing
+    }
+
     public func updateGrantedPermissions(_ permissions: [String], id: String) throws -> InstalledExtension {
         var map = try loadMap()
         guard var existing = map[id] else {

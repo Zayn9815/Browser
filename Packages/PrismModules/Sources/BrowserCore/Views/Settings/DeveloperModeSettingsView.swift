@@ -2,21 +2,39 @@ import ExtensionEngine
 import PrismCore
 import SwiftUI
 
-internal struct DeveloperModeSettingsView: View {
-    @Bindable var store: BrowserStore
-    @State private var isSyncing = false
+public struct DeveloperModeSettingsView: View {
+    @Bindable private var store: BrowserStore
 
-    var body: some View {
+    public init(store: BrowserStore) {
+        self.store = store
+    }
+
+    public var body: some View {
         List {
-            Section("Developer Mode") {
+            Section {
                 Toggle(
-                    "Enable Developer Mode",
+                    "Developer Mode",
                     isOn: Binding(
                         get: { store.settings.developerModeEnabled },
-                        set: { newValue in
-                            store.settings.developerModeEnabled = newValue
-                            store.settings.save()
-                        }
+                        set: { store.setDeveloperModeEnabled($0) }
+                    )
+                )
+                .prismGlassListRow()
+
+                Toggle(
+                    "Safari Web Inspector (isInspectable)",
+                    isOn: Binding(
+                        get: { store.settings.webInspectorEnabled },
+                        set: { store.setWebInspectorEnabled($0) }
+                    )
+                )
+                .prismGlassListRow()
+
+                Toggle(
+                    "Auto-Sync Unpacked Extensions",
+                    isOn: Binding(
+                        get: { store.settings.autoWatchUnpackedExtensions },
+                        set: { store.setAutoWatchUnpackedExtensions($0) }
                     )
                 )
                 .prismGlassListRow()
@@ -25,59 +43,40 @@ internal struct DeveloperModeSettingsView: View {
                     "Preserve DevTools Logs on Navigate",
                     isOn: Binding(
                         get: { store.settings.devToolsPreserveLogsOnNavigate },
-                        set: { newValue in
-                            store.settings.devToolsPreserveLogsOnNavigate = newValue
-                            store.settings.save()
-                        }
+                        set: { store.setDevToolsPreserveLogsOnNavigate($0) }
                     )
                 )
                 .prismGlassListRow()
+            } header: {
+                Text("Developer Controls")
+            } footer: {
+                Text("Enable Developer Mode to inspect live tabs, edit unpacked extensions, and hot-reload scripts.")
             }
 
-            Section("Extensions") {
+            Section("Tools") {
                 Button {
                     store.presentSheet(.extensionsManager)
                 } label: {
                     HStack {
                         Label("Manage Extensions", systemImage: "puzzlepiece.extension.fill")
                         Spacer()
-                        Text("\(store.extensionCoordinator.installedExtensions.count)")
+                        Text("\(store.extensionCoordinator.extensions.count)")
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
                 }
                 .prismGlassListRow()
 
-                if store.settings.developerModeEnabled {
-                    Button {
-                        guard !isSyncing else { return }
-                        isSyncing = true
-                        Task { @MainActor in
-                            await store.syncUnpackedExtensionsIfNeeded()
-                            isSyncing = false
-                            store.showToast("Synced unpacked extensions.")
-                        }
-                    } label: {
-                        HStack {
-                            Label("Sync Unpacked Extensions", systemImage: "arrow.triangle.2.circlepath")
-                            Spacer()
-                            if isSyncing {
-                                ProgressView()
-                            }
-                        }
-                    }
-                    .disabled(isSyncing)
-                    .prismGlassListRow()
-
-                    Button {
-                        store.presentSheet(.devToolsDrawer)
-                    } label: {
-                        Label("Open DevTools Drawer", systemImage: "wrench.and.screwdriver.fill")
-                    }
-                    .prismGlassListRow()
+                Button {
+                    store.presentSheet(.devToolsDrawer)
+                } label: {
+                    Label("Open Web DevTools Drawer", systemImage: "wrench.and.screwdriver.fill")
                 }
+                .prismGlassListRow()
             }
         }
         .prismSettingsListStyle()
-        .navigationTitle("Developer Mode & Extensions")
+        .navigationTitle("Developer & Extensions")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

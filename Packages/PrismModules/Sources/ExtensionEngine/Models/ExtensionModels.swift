@@ -161,44 +161,78 @@ public struct InstalledExtension: Identifiable, Sendable, Codable, Equatable {
     public var popupPath: String?
     public var optionsPath: String?
     public var iconPath: String?
-    public var allowInIncognito: Bool
+    public var author: String
     public var hostAccessMode: HostAccessMode
+    public var allowInIncognito: Bool
     public var isUnpackedDev: Bool
-    public var connectDomains: [String]
 
-    public var author: String {
-        userScript?.author ?? userStyle?.author ?? ""
-    }
-
-    public var summary: String {
-        description
-    }
-
-    public var matchPatterns: [String] {
-        if let scripts = manifest?.contentScripts, !scripts.isEmpty {
-            return scripts.flatMap(\.matches)
-        }
-        if let userScript {
-            return userScript.matches + userScript.includes
-        }
-        return manifest?.hostPermissions ?? []
-    }
-
-    public var grants: [String] {
-        userScript?.grants ?? grantedPermissions
-    }
-
-    public var hasPopup: Bool {
-        if let popupPath, !popupPath.isEmpty {
-            return true
-        }
-        return false
-    }
+    public var summary: String { description }
 
     public var popupURL: URL? {
         guard let popupPath, !popupPath.isEmpty else { return nil }
         let clean = popupPath.hasPrefix("/") ? String(popupPath.dropFirst()) : popupPath
         return URL(string: "prism-ext://\(id)/\(clean)")
+    }
+
+    public var hasPopup: Bool {
+        popupURL != nil
+    }
+
+    public var matchPatterns: [String] {
+        var patterns: [String] = []
+        if let manifest {
+            if let hostPermissions = manifest.hostPermissions {
+                patterns.append(contentsOf: hostPermissions)
+            }
+            if let contentScripts = manifest.contentScripts {
+                for cs in contentScripts {
+                    patterns.append(contentsOf: cs.matches)
+                }
+            }
+        }
+        if let userScript {
+            patterns.append(contentsOf: userScript.matches)
+            patterns.append(contentsOf: userScript.includes)
+        }
+        if let userStyle {
+            for section in userStyle.sections {
+                if section.isGlobal {
+                    patterns.append("<all_urls>")
+                } else {
+                    patterns.append(contentsOf: section.urls)
+                    patterns.append(contentsOf: section.domains.map { "*://*." + $0 + "/*" })
+                }
+            }
+        }
+        var seen = Set<String>()
+        return patterns.filter { seen.insert($0).inserted }
+    }
+
+    public var excludePatterns: [String] {
+        var patterns: [String] = []
+        if let contentScripts = manifest?.contentScripts {
+            for cs in contentScripts {
+                if let excludes = cs.excludeMatches {
+                    patterns.append(contentsOf: excludes)
+                }
+            }
+        }
+        if let userScript {
+            patterns.append(contentsOf: userScript.excludeMatches)
+            patterns.append(contentsOf: userScript.excludes)
+        }
+        return patterns
+    }
+
+    public var grants: [String] {
+        if let userScript, !userScript.grants.isEmpty {
+            return userScript.grants
+        }
+        return grantedPermissions
+    }
+
+    public var connectDomains: [String] {
+        userScript?.connects ?? []
     }
 
     public init(
@@ -220,10 +254,10 @@ public struct InstalledExtension: Identifiable, Sendable, Codable, Equatable {
         popupPath: String? = nil,
         optionsPath: String? = nil,
         iconPath: String? = nil,
-        allowInIncognito: Bool = false,
+        author: String? = nil,
         hostAccessMode: HostAccessMode = .onSpecificSites,
-        isUnpackedDev: Bool = false,
-        connectDomains: [String] = []
+        allowInIncognito: Bool = false,
+        isUnpackedDev: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -243,10 +277,46 @@ public struct InstalledExtension: Identifiable, Sendable, Codable, Equatable {
         self.popupPath = popupPath
         self.optionsPath = optionsPath
         self.iconPath = iconPath
-        self.allowInIncognito = allowInIncognito
+        self.author = author ?? userScript?.author ?? userStyle?.author ?? ""
         self.hostAccessMode = hostAccessMode
+        self.allowInIncognito = allowInIncognito
         self.isUnpackedDev = isUnpackedDev
-        self.connectDomains = connectDomains
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, name, version, description, isEnabled, installedAt, updatedAt
+        case rootDirectoryPath, manifest, userScript, userStyle, grantedPermissions
+        case dnrRuleCount, hasBackgroundPage, popupPath, optionsPath, iconPath
+        case author, hostAccessMode, allowInIncognito, isUnpackedDev
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.kind = try c.decode(ExtensionKind.self, forKey: .kind)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.version = try c.decode(String.self, forKey: .version)
+        self.description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        self.installedAt = try c.decodeIfPresent(Date.self, forKey: .installedAt) ?? Date()
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        self.rootDirectoryPath = try c.decode(String.self, forKey: .rootDirectoryPath)
+        self.manifest = try c.decodeIfPresent(ExtensionManifest.self, forKey: .manifest)
+        self.userScript = try c.decodeIfPresent(UserScriptMetadata.self, forKey: .userScript)
+        self.userStyle = try c.decodeIfPresent(UserStyleMetadata.self, forKey: .userStyle)
+        self.grantedPermissions = try c.decodeIfPresent([String].self, forKey: .grantedPermissions) ?? []
+        self.dnrRuleCount = try c.decodeIfPresent(Int.self, forKey: .dnrRuleCount) ?? 0
+        self.hasBackgroundPage = try c.decodeIfPresent(Bool.self, forKey: .hasBackgroundPage) ?? false
+        self.popupPath = try c.decodeIfPresent(String.self, forKey: .popupPath)
+        self.optionsPath = try c.decodeIfPresent(String.self, forKey: .optionsPath)
+        self.iconPath = try c.decodeIfPresent(String.self, forKey: .iconPath)
+        self.author = try c.decodeIfPresent(String.self, forKey: .author)
+            ?? self.userScript?.author
+            ?? self.userStyle?.author
+            ?? ""
+        self.hostAccessMode = try c.decodeIfPresent(HostAccessMode.self, forKey: .hostAccessMode) ?? .onSpecificSites
+        self.allowInIncognito = try c.decodeIfPresent(Bool.self, forKey: .allowInIncognito) ?? false
+        self.isUnpackedDev = try c.decodeIfPresent(Bool.self, forKey: .isUnpackedDev) ?? false
     }
 }
 

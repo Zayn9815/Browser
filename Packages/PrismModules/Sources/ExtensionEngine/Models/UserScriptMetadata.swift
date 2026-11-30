@@ -38,6 +38,7 @@ public struct UserScriptMetadata: Sendable, Codable, Equatable {
     public var excludeMatches: [String]
     public var runAt: ExtensionRunAt
     public var grants: [String]
+    public var connects: [String]
     public var requires: [UserScriptRequire]
     public var resources: [UserScriptResource]
     public var noFrames: Bool
@@ -59,6 +60,7 @@ public struct UserScriptMetadata: Sendable, Codable, Equatable {
         excludeMatches: [String] = [],
         runAt: ExtensionRunAt = .documentEnd,
         grants: [String] = [],
+        connects: [String] = [],
         requires: [UserScriptRequire] = [],
         resources: [UserScriptResource] = [],
         noFrames: Bool = false,
@@ -79,6 +81,7 @@ public struct UserScriptMetadata: Sendable, Codable, Equatable {
         self.excludeMatches = excludeMatches
         self.runAt = runAt
         self.grants = grants
+        self.connects = connects
         self.requires = requires
         self.resources = resources
         self.noFrames = noFrames

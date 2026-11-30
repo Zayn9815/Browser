@@ -21,6 +21,7 @@ public enum UserScriptParser: Sendable {
         var excludeMatches: [String] = []
         var runAt: ExtensionRunAt = .documentEnd
         var grants: [String] = []
+        var connects: [String] = []
         var requires: [UserScriptRequire] = []
         var resources: [UserScriptResource] = []
         var noFrames = false
@@ -66,6 +67,8 @@ public enum UserScriptParser: Sendable {
                 runAt = ExtensionRunAt(parsing: value)
             case "grant":
                 if !value.isEmpty { grants.append(value) }
+            case "connect":
+                if !value.isEmpty { connects.append(value) }
             case "require":
                 if !value.isEmpty {
                     let (cleanURL, sha256) = splitSRI(value)
@@ -110,6 +113,7 @@ public enum UserScriptParser: Sendable {
             excludeMatches: excludeMatches,
             runAt: runAt,
             grants: grants,
+            connects: connects,
             requires: requires,
             resources: resources,
             noFrames: noFrames,
