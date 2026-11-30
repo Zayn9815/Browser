@@ -64,17 +64,29 @@ private struct MPVTrackJSON: Decodable, Sendable {
     }
 }
 
-/// Thread-safe C pointer box isolating `mpv_handle` access for Swift 6 concurrency.
+/// Thread-safe C pointer box isolating `mpv_handle`, event-loop lifetime, and `CAMetalLayer` retention
+/// so `mpv_terminate_destroy` never races with `mpv_wait_event` or a deallocated `CAMetalLayer`.
 private final class MPVHandleBox: @unchecked Sendable {
     private let lock = NSLock()
+    private let eventLoopGroup = DispatchGroup()
     private var handle: OpaquePointer?
+    private var retainedMetalLayer: CAMetalLayer?
     private var shuttingDown = false
 
-    func store(_ newHandle: OpaquePointer) {
+    func store(_ newHandle: OpaquePointer, metalLayer: CAMetalLayer) {
         lock.lock()
         handle = newHandle
+        retainedMetalLayer = metalLayer
         shuttingDown = false
         lock.unlock()
+    }
+
+    func enterEventLoop() {
+        eventLoopGroup.enter()
+    }
+
+    func leaveEventLoop() {
+        eventLoopGroup.leave()
     }
 
     func withHandle<R>(_ body: (OpaquePointer) -> R) -> R? {
@@ -103,14 +115,26 @@ private final class MPVHandleBox: @unchecked Sendable {
         }
     }
 
-    func destroyNow() {
+    /// Joins the mpv event loop completely before destroying `mpv_handle`, keeping `CAMetalLayer`
+    /// alive across `mpv_terminate_destroy` and releasing it afterward on the main queue.
+    func joinEventLoopAndDestroy() {
+        markShuttingDownAndWakeup()
+        eventLoopGroup.wait()
+
         lock.lock()
-        shuttingDown = true
         let current = handle
         handle = nil
+        let layerToRelease = retainedMetalLayer
+        retainedMetalLayer = nil
         lock.unlock()
+
         if let current {
             mpv_terminate_destroy(current)
+        }
+        if let layerToRelease {
+            DispatchQueue.main.async {
+                _ = layerToRelease
+            }
         }
     }
 }
@@ -151,6 +175,7 @@ public final class MPVUniversalEngine: PlaybackEngineDriver {
 
     private let handleBox = MPVHandleBox()
     private let eventQueue = DispatchQueue(label: "com.prismdm.mpv.events", qos: .userInitiated)
+    private let teardownQueue = DispatchQueue(label: "com.prismdm.mpv.teardown", qos: .userInitiated)
     private weak var metalLayer: CAMetalLayer?
     private var pendingSource: PlayableSource?
     private var pendingSeekSeconds: Double?
@@ -158,6 +183,14 @@ public final class MPVUniversalEngine: PlaybackEngineDriver {
     private var isInitialized = false
 
     public init() {}
+
+    deinit {
+        let box = handleBox
+        box.markShuttingDownAndWakeup()
+        teardownQueue.async {
+            box.joinEventLoopAndDestroy()
+        }
+    }
 
     public func attach(to layer: CAMetalLayer) {
         if metalLayer === layer && isInitialized {
@@ -271,10 +304,12 @@ public final class MPVUniversalEngine: PlaybackEngineDriver {
         isInitialized = false
         isPlaying = false
         pendingSource = nil
+        pendingSeekSeconds = nil
+        metalLayer = nil
         handleBox.markShuttingDownAndWakeup()
         let box = handleBox
-        eventQueue.async {
-            box.destroyNow()
+        teardownQueue.async {
+            box.joinEventLoopAndDestroy()
         }
     }
 
@@ -285,7 +320,7 @@ public final class MPVUniversalEngine: PlaybackEngineDriver {
             throw NSError(domain: "PrismMPV", code: 1, userInfo: [NSLocalizedDescriptionKey: "mpv_create() returned nil"])
         }
 
-        // Bind CAMetalLayer pointer as native MoltenVK/Metal window handle
+        // Bind CAMetalLayer pointer as native MoltenVK/Metal window handle; handleBox retains metalLayer across mpv lifetime
         var wid = Int64(Int(bitPattern: Unmanaged.passUnretained(metalLayer).toOpaque()))
         _ = mpv_set_option(ctx, "wid", MPV_FORMAT_INT64, &wid)
         _ = mpv_set_option_string(ctx, "vo", "gpu-next")
@@ -297,7 +332,7 @@ public final class MPVUniversalEngine: PlaybackEngineDriver {
         _ = mpv_set_option_string(ctx, "demuxer-max-bytes", "64MiB")
         _ = mpv_set_option_string(ctx, "demuxer-max-back-bytes", "16MiB")
         _ = mpv_set_option_string(ctx, "cache", "yes")
-        _ = mpv_set_option_string(ctx, "tls-verify", "no")
+        _ = mpv_set_option_string(ctx, "tls-verify", "yes")
 
         if case .remoteStream(_, let url, _, _, let session, _) = source {
             let headers = session.httpHeaderDictionary(for: url)
@@ -328,7 +363,7 @@ public final class MPVUniversalEngine: PlaybackEngineDriver {
         _ = mpv_observe_property(ctx, 4, "demuxer-cache-duration", MPV_FORMAT_DOUBLE)
         _ = mpv_observe_property(ctx, 5, "track-list", MPV_FORMAT_STRING)
 
-        handleBox.store(ctx)
+        handleBox.store(ctx, metalLayer: metalLayer)
         isInitialized = true
         applyAspectMode()
         startEventLoop()
@@ -356,7 +391,9 @@ public final class MPVUniversalEngine: PlaybackEngineDriver {
 
     private func startEventLoop() {
         let box = handleBox
+        box.enterEventLoop()
         eventQueue.async { [weak self] in
+            defer { box.leaveEventLoop() }
             while let event = box.waitEvent(timeout: 0.25) {
                 switch event.event_id {
                 case MPV_EVENT_SHUTDOWN:

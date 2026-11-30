@@ -35,6 +35,63 @@ public struct AVPlayerSurfaceRepresentable: UIViewRepresentable {
     }
 }
 
+/// Thread-safe observer container enabling clean observer removal in both `@MainActor teardown()` and `nonisolated deinit`.
+private final class AVObserverCleanupBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timeObserverToken: Any?
+    private var rateObservation: NSKeyValueObservation?
+    private var statusObservation: NSKeyValueObservation?
+
+    var hasTimeObserver: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return timeObserverToken != nil
+    }
+
+    func setTimeObserver(_ token: Any?, on player: AVPlayer) {
+        lock.lock()
+        let old = timeObserverToken
+        timeObserverToken = token
+        lock.unlock()
+        if let old {
+            player.removeTimeObserver(old)
+        }
+    }
+
+    func setRateObservation(_ obs: NSKeyValueObservation?) {
+        lock.lock()
+        let old = rateObservation
+        rateObservation = obs
+        lock.unlock()
+        old?.invalidate()
+    }
+
+    func setStatusObservation(_ obs: NSKeyValueObservation?) {
+        lock.lock()
+        let old = statusObservation
+        statusObservation = obs
+        lock.unlock()
+        old?.invalidate()
+    }
+
+    func removeAll(from player: AVPlayer) {
+        lock.lock()
+        let token = timeObserverToken
+        timeObserverToken = nil
+        let rateObs = rateObservation
+        rateObservation = nil
+        let statusObs = statusObservation
+        statusObservation = nil
+        lock.unlock()
+
+        if let token {
+            player.removeTimeObserver(token)
+        }
+        rateObs?.invalidate()
+        statusObs?.invalidate()
+    }
+}
+
 @Observable
 @MainActor
 public final class NativeAVPlayerEngine: NSObject, PlaybackEngineDriver, AVPictureInPictureControllerDelegate {
@@ -67,21 +124,28 @@ public final class NativeAVPlayerEngine: NSObject, PlaybackEngineDriver, AVPictu
         }
     }
 
-    private let player = AVPlayer()
+    nonisolated(unsafe) private let player = AVPlayer()
+    private let observerBox = AVObserverCleanupBox()
     private weak var boundLayer: AVPlayerLayer?
     private var pipController: AVPictureInPictureController?
-    private var timeObserverToken: Any?
-    private var rateObservation: NSKeyValueObservation?
-    private var statusObservation: NSKeyValueObservation?
     private var audibleGroup: AVMediaSelectionGroup?
     private var legibleGroup: AVMediaSelectionGroup?
     private var currentTitle: String = ""
+    private var loadGeneration: UInt64 = 0
+
+    internal var currentLoadGeneration: UInt64 {
+        loadGeneration
+    }
 
     public override init() {
         super.init()
         player.automaticallyWaitsToMinimizeStalling = true
         player.allowsExternalPlayback = true
         installPlayerObservers()
+    }
+
+    deinit {
+        observerBox.removeAll(from: player)
     }
 
     public func attach(to playerLayer: AVPlayerLayer) {
@@ -106,6 +170,13 @@ public final class NativeAVPlayerEngine: NSObject, PlaybackEngineDriver, AVPictu
     }
 
     public func load(_ source: PlayableSource) async throws {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+
+        if !observerBox.hasTimeObserver {
+            installPlayerObservers()
+        }
+
         errorMessage = nil
         currentTitle = source.title
         BackgroundAudioCenter.shared.configureAudioSession()
@@ -127,14 +198,19 @@ public final class NativeAVPlayerEngine: NSObject, PlaybackEngineDriver, AVPictu
         observeItemStatus(item)
         player.replaceCurrentItem(with: item)
 
-        // Load duration and audio/subtitle track groups asynchronously
+        // Load duration and audio/subtitle track groups asynchronously, guarded by generation token
         if let duration = try? await asset.load(.duration), duration.seconds.isFinite, duration.seconds > 0 {
+            guard loadGeneration == generation, !Task.isCancelled else { return }
             durationSeconds = duration.seconds
         }
-        await loadMediaSelectionTracks(from: asset, item: item)
+        guard loadGeneration == generation, !Task.isCancelled else { return }
+
+        await loadMediaSelectionTracks(from: asset, item: item, expectedGeneration: generation)
+        guard loadGeneration == generation, !Task.isCancelled else { return }
 
         if case .vaultFile(_, _, _, let resumeSeconds) = source, resumeSeconds > 1 {
             await seek(to: resumeSeconds, accurate: true)
+            guard loadGeneration == generation, !Task.isCancelled else { return }
         }
 
         play()
@@ -198,20 +274,16 @@ public final class NativeAVPlayerEngine: NSObject, PlaybackEngineDriver, AVPictu
     }
 
     public func teardown() {
-        if let token = timeObserverToken {
-            player.removeTimeObserver(token)
-            timeObserverToken = nil
-        }
-        rateObservation?.invalidate()
-        rateObservation = nil
-        statusObservation?.invalidate()
-        statusObservation = nil
+        loadGeneration &+= 1
+        observerBox.removeAll(from: player)
         pipController?.delegate = nil
         pipController = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         boundLayer?.player = nil
         boundLayer = nil
+        audibleGroup = nil
+        legibleGroup = nil
         isPlaying = false
     }
 
@@ -233,7 +305,7 @@ public final class NativeAVPlayerEngine: NSObject, PlaybackEngineDriver, AVPictu
 
     private func installPlayerObservers() {
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+        let token = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let sec = time.seconds
@@ -254,18 +326,19 @@ public final class NativeAVPlayerEngine: NSObject, PlaybackEngineDriver, AVPictu
                 self.publishNowPlaying()
             }
         }
+        observerBox.setTimeObserver(token, on: player)
 
-        rateObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] avPlayer, _ in
+        let rateObs = player.observe(\.timeControlStatus, options: [.new]) { [weak self] avPlayer, _ in
             Task { @MainActor [weak self, weak avPlayer] in
                 guard let self, let avPlayer else { return }
                 self.isPlaying = (avPlayer.timeControlStatus == .playing)
             }
         }
+        observerBox.setRateObservation(rateObs)
     }
 
     private func observeItemStatus(_ item: AVPlayerItem) {
-        statusObservation?.invalidate()
-        statusObservation = item.observe(\.status, options: [.new]) { [weak self] playerItem, _ in
+        let statusObs = item.observe(\.status, options: [.new]) { [weak self] playerItem, _ in
             Task { @MainActor [weak self, weak playerItem] in
                 guard let self, let playerItem else { return }
                 if playerItem.status == .failed {
@@ -273,10 +346,16 @@ public final class NativeAVPlayerEngine: NSObject, PlaybackEngineDriver, AVPictu
                 }
             }
         }
+        observerBox.setStatusObservation(statusObs)
     }
 
-    private func loadMediaSelectionTracks(from asset: AVURLAsset, item: AVPlayerItem) async {
+    private func loadMediaSelectionTracks(
+        from asset: AVURLAsset,
+        item: AVPlayerItem,
+        expectedGeneration: UInt64
+    ) async {
         if let audible = try? await asset.loadMediaSelectionGroup(for: .audible) {
+            guard loadGeneration == expectedGeneration, !Task.isCancelled else { return }
             audibleGroup = audible
             audioTracks = audible.options.enumerated().map { idx, opt in
                 PlayerMediaTrack(
@@ -292,6 +371,7 @@ public final class NativeAVPlayerEngine: NSObject, PlaybackEngineDriver, AVPictu
         }
 
         if let legible = try? await asset.loadMediaSelectionGroup(for: .legible) {
+            guard loadGeneration == expectedGeneration, !Task.isCancelled else { return }
             legibleGroup = legible
             subtitleTracks = legible.options.enumerated().map { idx, opt in
                 PlayerMediaTrack(
