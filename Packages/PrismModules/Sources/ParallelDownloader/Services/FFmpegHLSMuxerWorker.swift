@@ -4,6 +4,7 @@ import Libavformat
 import Libavutil
 import PrismCore
 import SDMCore
+import UIKit
 
 public struct HLSMuxProgressEvent: Sendable, Equatable {
     public let taskID: UUID
@@ -42,6 +43,16 @@ public struct HLSMuxProgressEvent: Sendable, Equatable {
     }
 }
 
+public struct HLSParsedInitMap: Sendable, Equatable {
+    public let url: URL
+    public let byteRangeHeader: String?
+
+    public init(url: URL, byteRangeHeader: String? = nil) {
+        self.url = url
+        self.byteRangeHeader = byteRangeHeader
+    }
+}
+
 public struct HLSParsedSegment: Sendable, Equatable {
     public let index: Int
     public let url: URL
@@ -62,9 +73,17 @@ public struct HLSParsedMediaPlaylist: Sendable, Equatable {
     public let mediaSequence: Int
     public let totalDurationSeconds: Double
     public let estimatedBandwidthBps: UInt64?
-    public let initMaps: [URL]
+    public let initMaps: [HLSParsedInitMap]
     public let keys: [HLSParsedKey]
     public let segments: [HLSParsedSegment]
+
+    public var initMapURL: URL? {
+        initMaps.first?.url
+    }
+
+    public var hasUnsupportedDRM: Bool {
+        keys.contains { $0.method != "NONE" && $0.method != "AES-128" }
+    }
 }
 
 public enum HLSPlaylistParser {
@@ -108,7 +127,7 @@ public enum HLSPlaylistParser {
         var targetDuration: Double = 6.0
         var mediaSequence = 0
         var totalDuration: Double = 0
-        var initMaps: [URL] = []
+        var initMaps: [HLSParsedInitMap] = []
         var keys: [HLSParsedKey] = []
         var currentMapIndex: Int?
         var currentKeyIndex: Int?
@@ -127,11 +146,26 @@ public enum HLSPlaylistParser {
             } else if line.hasPrefix("#EXT-X-MAP:") {
                 let attrs = parseAttributes(String(line.dropFirst("#EXT-X-MAP:".count)))
                 if let uriRaw = attrs["URI"], let resolved = URL(string: uriRaw, relativeTo: baseURL)?.absoluteURL {
-                    if let existing = initMaps.firstIndex(of: resolved) {
+                    var mapByteRange: String?
+                    if let brSpec = attrs["BYTERANGE"] {
+                        let parts = brSpec.split(separator: "@")
+                        if let length = UInt64(parts[0]), length > 0 {
+                            let offset: UInt64
+                            if parts.count > 1, let explicit = UInt64(parts[1]) {
+                                offset = explicit
+                            } else {
+                                offset = 0
+                            }
+                            let end = offset + length - 1
+                            mapByteRange = "bytes=\(offset)-\(end)"
+                        }
+                    }
+                    let parsedMap = HLSParsedInitMap(url: resolved, byteRangeHeader: mapByteRange)
+                    if let existing = initMaps.firstIndex(of: parsedMap) {
                         currentMapIndex = existing
                     } else {
                         currentMapIndex = initMaps.count
-                        initMaps.append(resolved)
+                        initMaps.append(parsedMap)
                     }
                 }
             } else if line.hasPrefix("#EXT-X-KEY:") {
@@ -231,9 +265,17 @@ private let kAVErrorEOF: Int32 = -Int32(bitPattern: (UInt32(0x45)) | (UInt32(0x4
 private final class MuxInterruptFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var interrupted = false
+    private var pausedByBackgroundExpiration = false
 
     func cancel() {
         lock.lock()
+        interrupted = true
+        lock.unlock()
+    }
+
+    func markPausedByBackgroundExpiration() {
+        lock.lock()
+        pausedByBackgroundExpiration = true
         interrupted = true
         lock.unlock()
     }
@@ -243,6 +285,46 @@ private final class MuxInterruptFlag: @unchecked Sendable {
         let current = interrupted
         lock.unlock()
         return current
+    }
+
+    func isPausedByBackgroundExpiration() -> Bool {
+        lock.lock()
+        let current = pausedByBackgroundExpiration
+        lock.unlock()
+        return current
+    }
+}
+
+private final class BackgroundTaskHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+
+    @MainActor
+    func begin(name: String, onExpire: @escaping @Sendable () -> Void) {
+        let id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            onExpire()
+            self?.endOnMain()
+        }
+        lock.lock()
+        identifier = id
+        lock.unlock()
+    }
+
+    @MainActor
+    func end() {
+        lock.lock()
+        let id = identifier
+        identifier = .invalid
+        lock.unlock()
+        if id != .invalid {
+            UIApplication.shared.endBackgroundTask(id)
+        }
+    }
+
+    private func endOnMain() {
+        Task { @MainActor [weak self] in
+            self?.end()
+        }
     }
 }
 
@@ -374,6 +456,8 @@ private func ffmpegErrorDescription(_ code: Int32) -> String {
 /// 2. Downloads `.ts`/`.m4s` segments concurrently across N parallel HTTP connections with resume-from-disk & per-segment retries.
 /// 3. Remuxes locally via C `Libavformat`/`Libavcodec` (`-c copy`, `aac_adtstoasc`, `+faststart`) at full NVMe disk speed.
 public actor FFmpegHLSMuxerWorker {
+    private static let remuxQueue = DispatchQueue(label: "com.prismdm.ffmpeg.remux", qos: .utility)
+
     private var interruptFlags: [UUID: MuxInterruptFlag] = [:]
 
     public init() {
@@ -403,6 +487,7 @@ public actor FFmpegHLSMuxerWorker {
         outputURL: URL,
         crlfHeaders: String,
         httpHeaders: [String: String] = [:],
+        sessionContext: BrowserSessionContext? = nil,
         connectionLimit: Int = 8,
         isPrivateContext: Bool = false
     ) -> AsyncStream<HLSMuxProgressEvent> {
@@ -413,7 +498,14 @@ public actor FFmpegHLSMuxerWorker {
 
         return AsyncStream(bufferingPolicy: .bufferingNewest(12)) { continuation in
             let work = Task.detached(priority: .utility) {
+                let bgTask = BackgroundTaskHandle()
+                await bgTask.begin(name: "com.prismdm.hls.remux.\(taskID.uuidString)") {
+                    cancelFlag.markPausedByBackgroundExpiration()
+                }
                 defer {
+                    Task { @MainActor in
+                        bgTask.end()
+                    }
                     Task { await worker.clearFlag(for: taskID) }
                     continuation.finish()
                 }
@@ -436,7 +528,7 @@ public actor FFmpegHLSMuxerWorker {
 
                     if isDASH {
                         // Direct Libavformat remux fallback for non-HLS DASH manifests
-                        finalBytes = try Self.executeRemuxBlocking(
+                        finalBytes = try await Self.executeRemuxAsync(
                             sourceURLString: sourceURL.absoluteString,
                             outputPath: outputURL.path(percentEncoded: false),
                             crlfHeaders: crlfHeaders,
@@ -462,6 +554,7 @@ public actor FFmpegHLSMuxerWorker {
                             manifestURL: sourceURL,
                             outputURL: outputURL,
                             httpHeaders: httpHeaders,
+                            sessionContext: sessionContext,
                             connectionLimit: clampedConnections,
                             isPrivateContext: isPrivateContext,
                             cancelFlag: cancelFlag,
@@ -471,7 +564,21 @@ public actor FFmpegHLSMuxerWorker {
                         )
                     }
 
-                    if cancelFlag.isInterrupted() || Task.isCancelled {
+                    if cancelFlag.isPausedByBackgroundExpiration() {
+                        // Preserve .part staging files so transfer resumes cleanly on foreground
+                        try? FileManager.default.removeItem(at: outputURL)
+                        continuation.yield(
+                            HLSMuxProgressEvent(
+                                taskID: taskID,
+                                state: .paused,
+                                downloadedBytes: 0,
+                                estimatedTotalBytes: nil,
+                                isTotalBytesEstimated: true,
+                                speedBytesPerSecond: 0,
+                                progressFraction: nil
+                            )
+                        )
+                    } else if cancelFlag.isInterrupted() || Task.isCancelled {
                         try? FileManager.default.removeItem(at: outputURL)
                         continuation.yield(
                             HLSMuxProgressEvent(
@@ -501,6 +608,21 @@ public actor FFmpegHLSMuxerWorker {
                     }
                 } catch {
                     try? FileManager.default.removeItem(at: outputURL)
+                    if cancelFlag.isPausedByBackgroundExpiration() {
+                        // Preserve .part staging files for resume
+                        continuation.yield(
+                            HLSMuxProgressEvent(
+                                taskID: taskID,
+                                state: .paused,
+                                downloadedBytes: 0,
+                                estimatedTotalBytes: nil,
+                                isTotalBytesEstimated: true,
+                                speedBytesPerSecond: 0,
+                                progressFraction: nil
+                            )
+                        )
+                        return
+                    }
                     let isCancelled = cancelFlag.isInterrupted() || Task.isCancelled
                     if !isCancelled {
                         PrismLogCenter.record(
@@ -538,11 +660,23 @@ public actor FFmpegHLSMuxerWorker {
 
     // MARK: - Stage 1 & 2: Two-Stage Parallel Chunked HLS Downloader
 
+    private static func resolvedHeaders(
+        for targetURL: URL,
+        sessionContext: BrowserSessionContext?,
+        fallbackHeaders: [String: String]
+    ) -> [String: String] {
+        if let sessionContext {
+            return BrowserSessionHeaderAdapter().makeHTTPHeadersDictionary(from: sessionContext, for: targetURL)
+        }
+        return fallbackHeaders
+    }
+
     private static func executeParallelHLSAndLocalRemux(
         taskID: UUID,
         manifestURL: URL,
         outputURL: URL,
         httpHeaders: [String: String],
+        sessionContext: BrowserSessionContext?,
         connectionLimit: Int,
         isPrivateContext: Bool,
         cancelFlag: MuxInterruptFlag,
@@ -557,9 +691,10 @@ public actor FFmpegHLSMuxerWorker {
         defer { session.finishTasksAndInvalidate() }
 
         // 1. Fetch & parse playlist (auto-resolve master playlist -> highest-bandwidth variant)
+        let manifestHeaders = resolvedHeaders(for: manifestURL, sessionContext: sessionContext, fallbackHeaders: httpHeaders)
         let firstData = try await fetchBytesWithRetry(
             url: manifestURL,
-            headers: httpHeaders,
+            headers: manifestHeaders,
             byteRange: nil,
             session: session,
             cancelFlag: cancelFlag
@@ -574,9 +709,10 @@ public actor FFmpegHLSMuxerWorker {
 
         if firstText.contains("#EXT-X-STREAM-INF"),
            let variant = HLSPlaylistParser.parseMasterBestVariant(from: firstText, baseURL: manifestURL) {
+            let variantHeaders = resolvedHeaders(for: variant.url, sessionContext: sessionContext, fallbackHeaders: httpHeaders)
             let variantData = try await fetchBytesWithRetry(
                 url: variant.url,
-                headers: httpHeaders,
+                headers: variantHeaders,
                 byteRange: nil,
                 session: session,
                 cancelFlag: cancelFlag
@@ -612,33 +748,36 @@ public actor FFmpegHLSMuxerWorker {
         let stageDir = stagingDirectory(for: taskID)
         try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
 
-        // Download EXT-X-MAP init segments and AES-128 keys locally
+        // Download EXT-X-MAP init segments via streaming download + atomic move
         var localInitFilenames: [Int: String] = [:]
-        for (idx, mapURL) in playlist.initMaps.enumerated() {
+        for (idx, initMap) in playlist.initMaps.enumerated() {
             let filename = "init_\(idx).mp4"
             let dst = stageDir.appendingPathComponent(filename)
             if !FileManager.default.fileExists(atPath: dst.path) {
-                let data = try await fetchBytesWithRetry(
-                    url: mapURL,
-                    headers: httpHeaders,
-                    byteRange: nil,
+                let mapHeaders = resolvedHeaders(for: initMap.url, sessionContext: sessionContext, fallbackHeaders: httpHeaders)
+                _ = try await downloadFileWithRetry(
+                    url: initMap.url,
+                    headers: mapHeaders,
+                    byteRange: initMap.byteRangeHeader,
+                    destinationURL: dst,
                     session: session,
                     cancelFlag: cancelFlag
                 )
-                try data.write(to: dst, options: .atomic)
             }
             localInitFilenames[idx] = filename
         }
 
+        // Download AES-128 keys locally
         var localKeyFilenames: [Int: String] = [:]
         for (idx, key) in playlist.keys.enumerated() {
             guard key.method == "AES-128", let keyURL = key.uri else { continue }
             let filename = "key_\(idx).bin"
             let dst = stageDir.appendingPathComponent(filename)
             if !FileManager.default.fileExists(atPath: dst.path) {
+                let keyHeaders = resolvedHeaders(for: keyURL, sessionContext: sessionContext, fallbackHeaders: httpHeaders)
                 let data = try await fetchBytesWithRetry(
                     url: keyURL,
-                    headers: httpHeaders,
+                    headers: keyHeaders,
                     byteRange: nil,
                     session: session,
                     cancelFlag: cancelFlag
@@ -709,10 +848,15 @@ public actor FFmpegHLSMuxerWorker {
                     let seg = pendingSegments[nextIdx]
                     nextIdx += 1
                     group.addTask {
+                        let segHeaders = Self.resolvedHeaders(
+                            for: seg.url,
+                            sessionContext: sessionContext,
+                            fallbackHeaders: httpHeaders
+                        )
                         try await Self.downloadSingleSegment(
                             seg,
                             stageDir: stageDir,
-                            headers: httpHeaders,
+                            headers: segHeaders,
                             session: session,
                             cancelFlag: cancelFlag,
                             tracker: tracker,
@@ -731,10 +875,15 @@ public actor FFmpegHLSMuxerWorker {
                         let seg = pendingSegments[nextIdx]
                         nextIdx += 1
                         group.addTask {
+                            let segHeaders = Self.resolvedHeaders(
+                                for: seg.url,
+                                sessionContext: sessionContext,
+                                fallbackHeaders: httpHeaders
+                            )
                             try await Self.downloadSingleSegment(
                                 seg,
                                 stageDir: stageDir,
-                                headers: httpHeaders,
+                                headers: segHeaders,
                                 session: session,
                                 cancelFlag: cancelFlag,
                                 tracker: tracker,
@@ -775,7 +924,7 @@ public actor FFmpegHLSMuxerWorker {
             )
         }
 
-        return try Self.executeRemuxBlocking(
+        return try await Self.executeRemuxAsync(
             sourceURLString: localPlaylistURL.path(percentEncoded: false),
             outputPath: outputURL.path(percentEncoded: false),
             crlfHeaders: "",
@@ -798,20 +947,20 @@ public actor FFmpegHLSMuxerWorker {
         if cancelFlag.isInterrupted() || Task.isCancelled {
             throw CancellationError()
         }
-        let data = try await fetchBytesWithRetry(
+        let dst = stageDir.appendingPathComponent(segmentFilename(for: seg.index))
+        let byteCount = try await downloadFileWithRetry(
             url: seg.url,
             headers: headers,
             byteRange: seg.byteRangeHeader,
+            destinationURL: dst,
             session: session,
             cancelFlag: cancelFlag
         )
         if cancelFlag.isInterrupted() || Task.isCancelled {
             throw CancellationError()
         }
-        let dst = stageDir.appendingPathComponent(segmentFilename(for: seg.index))
-        try data.write(to: dst, options: .atomic)
 
-        if let snap = tracker.recordCompletedSegment(index: seg.index, byteCount: UInt64(data.count)) {
+        if let snap = tracker.recordCompletedSegment(index: seg.index, byteCount: byteCount) {
             yieldEvent(
                 HLSMuxProgressEvent(
                     taskID: taskID,
@@ -825,6 +974,85 @@ public actor FFmpegHLSMuxerWorker {
                 )
             )
         }
+    }
+
+    private static func downloadFileWithRetry(
+        url: URL,
+        headers: [String: String],
+        byteRange: String?,
+        destinationURL: URL,
+        session: URLSession,
+        cancelFlag: MuxInterruptFlag,
+        maxAttempts: Int = 3
+    ) async throws -> UInt64 {
+        var lastError: Error = NSError(domain: "PrismFFmpegMuxer", code: -20, userInfo: [NSLocalizedDescriptionKey: "Network request failed."])
+        for attempt in 1...maxAttempts {
+            if cancelFlag.isInterrupted() || Task.isCancelled {
+                throw CancellationError()
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            for (k, v) in headers {
+                request.setValue(v, forHTTPHeaderField: k)
+            }
+            if let byteRange {
+                request.setValue(byteRange, forHTTPHeaderField: "Range")
+            }
+
+            do {
+                let (tempURL, response) = try await session.download(for: request)
+                if let http = response as? HTTPURLResponse {
+                    let statusValid: Bool
+                    if byteRange != nil {
+                        statusValid = (http.statusCode == 206)
+                    } else {
+                        statusValid = (200...299).contains(http.statusCode)
+                    }
+                    guard statusValid else {
+                        try? FileManager.default.removeItem(at: tempURL)
+                        let expectedDesc = byteRange != nil ? "Expected HTTP 206 for byte-range segment, got HTTP \(http.statusCode)" : "HTTP \(http.statusCode) fetching segment"
+                        let statusErr = NSError(
+                            domain: "PrismFFmpegMuxer",
+                            code: http.statusCode,
+                            userInfo: [NSLocalizedDescriptionKey: expectedDesc]
+                        )
+                        if http.statusCode == 403 || http.statusCode == 404 || http.statusCode == 410 || (byteRange != nil && http.statusCode == 200) {
+                            throw statusErr
+                        }
+                        lastError = statusErr
+                        if attempt < maxAttempts {
+                            try? await Task.sleep(for: .milliseconds(250 * attempt))
+                        }
+                        continue
+                    }
+                } else if byteRange != nil {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    throw NSError(
+                        domain: "PrismFFmpegMuxer",
+                        code: -21,
+                        userInfo: [NSLocalizedDescriptionKey: "Missing HTTP response for byte-range segment."]
+                    )
+                }
+
+                let tmpSibling = destinationURL.deletingLastPathComponent()
+                    .appendingPathComponent(".\(destinationURL.lastPathComponent).\(UUID().uuidString).tmp")
+                defer { try? FileManager.default.removeItem(at: tmpSibling) }
+                try FileManager.default.moveItem(at: tempURL, to: tmpSibling)
+                _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: tmpSibling)
+
+                let fileSize = (try? destinationURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(UInt64.init) ?? 0
+                return fileSize
+            } catch {
+                if cancelFlag.isInterrupted() || Task.isCancelled {
+                    throw CancellationError()
+                }
+                lastError = error
+                if attempt < maxAttempts {
+                    try? await Task.sleep(for: .milliseconds(250 * attempt))
+                }
+            }
+        }
+        throw lastError
     }
 
     private static func fetchBytesWithRetry(
@@ -852,13 +1080,14 @@ public actor FFmpegHLSMuxerWorker {
             do {
                 let (data, response) = try await session.data(for: request)
                 if let http = response as? HTTPURLResponse {
-                    guard (200...299).contains(http.statusCode) else {
+                    let statusValid = byteRange != nil ? (http.statusCode == 206) : (200...299).contains(http.statusCode)
+                    guard statusValid else {
                         let statusErr = NSError(
                             domain: "PrismFFmpegMuxer",
                             code: http.statusCode,
-                            userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode) fetching segment"]
+                            userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode) fetching HLS resource"]
                         )
-                        if http.statusCode == 403 || http.statusCode == 404 || http.statusCode == 410 {
+                        if http.statusCode == 403 || http.statusCode == 404 || http.statusCode == 410 || (byteRange != nil && http.statusCode == 200) {
                             throw statusErr
                         }
                         lastError = statusErr
@@ -931,6 +1160,33 @@ public actor FFmpegHLSMuxerWorker {
     }
 
     // MARK: - Stage 3: In-Process Libavformat / Libavcodec Local Stream-Copy Remuxer
+
+    private static func executeRemuxAsync(
+        sourceURLString: String,
+        outputPath: String,
+        crlfHeaders: String,
+        isLocalInput: Bool,
+        cancelFlag: MuxInterruptFlag,
+        onProgress: @escaping @Sendable (_ writtenBytes: UInt64, _ speedBytesPerSec: UInt64, _ fraction: Double?) -> Void
+    ) async throws -> UInt64 {
+        try await withCheckedThrowingContinuation { continuation in
+            remuxQueue.async {
+                do {
+                    let bytes = try executeRemuxBlocking(
+                        sourceURLString: sourceURLString,
+                        outputPath: outputPath,
+                        crlfHeaders: crlfHeaders,
+                        isLocalInput: isLocalInput,
+                        cancelFlag: cancelFlag,
+                        onProgress: onProgress
+                    )
+                    continuation.resume(returning: bytes)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
 
     private static func executeRemuxBlocking(
         sourceURLString: String,
@@ -1029,7 +1285,8 @@ public actor FFmpegHLSMuxerWorker {
             }
             outStream.pointee.codecpar.pointee.codec_tag = 0
 
-            if mediaType == AVMEDIA_TYPE_AUDIO && codecPar.pointee.codec_id == AV_CODEC_ID_AAC,
+            // Only attach aac_adtstoasc for ADTS-framed AAC (extradata_size == 0); fMP4 AAC already has AudioSpecificConfig
+            if mediaType == AVMEDIA_TYPE_AUDIO && codecPar.pointee.codec_id == AV_CODEC_ID_AAC && codecPar.pointee.extradata_size == 0,
                let filter = av_bsf_get_by_name("aac_adtstoasc") {
                 var bsf: UnsafeMutablePointer<AVBSFContext>?
                 if av_bsf_alloc(filter, &bsf) >= 0, let allocatedBSF = bsf {
@@ -1088,6 +1345,30 @@ public actor FFmpegHLSMuxerWorker {
         var writtenBytes: UInt64 = 0
         var lastSampleTime = Date.now
         var lastSampleBytes: UInt64 = 0
+        var lastDTSByStream: [Int32: Int64] = [:]
+
+        func sanitizeTimestamps(_ packet: UnsafeMutablePointer<AVPacket>, streamIndex: Int32) {
+            var dts = packet.pointee.dts
+            var pts = packet.pointee.pts
+            if dts == kAVNoPTSValue && pts != kAVNoPTSValue {
+                dts = pts
+            } else if pts == kAVNoPTSValue && dts != kAVNoPTSValue {
+                pts = dts
+            } else if dts == kAVNoPTSValue && pts == kAVNoPTSValue {
+                let next = (lastDTSByStream[streamIndex] ?? -1) + 1
+                dts = next
+                pts = next
+            }
+            if let lastDTS = lastDTSByStream[streamIndex], dts <= lastDTS {
+                dts = lastDTS + 1
+            }
+            if pts < dts {
+                pts = dts
+            }
+            packet.pointee.dts = dts
+            packet.pointee.pts = pts
+            lastDTSByStream[streamIndex] = dts
+        }
 
         while !cancelFlag.isInterrupted() {
             let readErr = av_read_frame(input, pkt)
@@ -1123,6 +1404,7 @@ public actor FFmpegHLSMuxerWorker {
                         writtenBytes &+= UInt64(pktSize)
                         pkt.pointee.stream_index = outIdx
                         av_packet_rescale_ts(pkt, bsf.pointee.time_base_out, outStream.pointee.time_base)
+                        sanitizeTimestamps(pkt, streamIndex: outIdx)
                         pkt.pointee.pos = -1
                         let writeErr = av_interleaved_write_frame(output, pkt)
                         av_packet_unref(pkt)
@@ -1140,6 +1422,7 @@ public actor FFmpegHLSMuxerWorker {
                 writtenBytes &+= UInt64(pktSize)
                 pkt.pointee.stream_index = outIdx
                 av_packet_rescale_ts(pkt, inTimeBase, outStream.pointee.time_base)
+                sanitizeTimestamps(pkt, streamIndex: outIdx)
                 pkt.pointee.pos = -1
                 let writeErr = av_interleaved_write_frame(output, pkt)
                 av_packet_unref(pkt)
@@ -1167,6 +1450,29 @@ public actor FFmpegHLSMuxerWorker {
         }
 
         if !cancelFlag.isInterrupted() {
+            // Flush all bitstream filter contexts at EOF before writing trailer
+            for (inIdx, bsf) in bsfContexts {
+                let outIdx = streamMapping[inIdx]
+                guard outIdx >= 0, let outStream = output.pointee.streams[Int(outIdx)] else { continue }
+                if av_bsf_send_packet(bsf, nil) >= 0 {
+                    while av_bsf_receive_packet(bsf, pkt) >= 0 {
+                        let pktSize = max(0, Int(pkt.pointee.size))
+                        writtenBytes &+= UInt64(pktSize)
+                        pkt.pointee.stream_index = outIdx
+                        av_packet_rescale_ts(pkt, bsf.pointee.time_base_out, outStream.pointee.time_base)
+                        sanitizeTimestamps(pkt, streamIndex: outIdx)
+                        pkt.pointee.pos = -1
+                        let writeErr = av_interleaved_write_frame(output, pkt)
+                        av_packet_unref(pkt)
+                        if writeErr < 0 {
+                            throw NSError(domain: "PrismFFmpegMuxer", code: Int(writeErr), userInfo: [
+                                NSLocalizedDescriptionKey: "MP4 write failed while flushing BSF: \(ffmpegErrorDescription(writeErr))"
+                            ])
+                        }
+                    }
+                }
+            }
+
             let trailerErr = av_write_trailer(output)
             if trailerErr < 0 {
                 throw NSError(domain: "PrismFFmpegMuxer", code: Int(trailerErr), userInfo: [
