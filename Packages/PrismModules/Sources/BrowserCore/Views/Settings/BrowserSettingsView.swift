@@ -138,6 +138,18 @@ public struct BrowserSettingsView: View {
                         )
                     }
                     .prismGlassListRow()
+
+                    NavigationLink {
+                        DeveloperModeSettingsView(store: store)
+                    } label: {
+                        SettingsCategoryRow(
+                            title: "Developer Mode & Extensions",
+                            systemImage: "puzzlepiece.extension.fill",
+                            badgeColor: .purple,
+                            trailingDetail: store.settings.developerModeEnabled ? "Dev On" : nil
+                        )
+                    }
+                    .prismGlassListRow()
                 }
 
                 Section {

@@ -260,6 +260,22 @@ public struct FloatingOmniboxBar: View {
                     }
                     .buttonStyle(.borderless)
 
+                    // Conditional Extensions Button (plain Button inside GlassEffectContainer, never a Menu)
+                    if !store.activeTab.urlString.isEmpty && store.activeExtensionCount > 0 {
+                        Button {
+                            hapticCounter += 1
+                            store.presentSheet(.extensionsManager)
+                        } label: {
+                            Image(systemName: "puzzlepiece.extension.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(tokens.accent)
+                                .frame(width: 36, height: 46)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Extensions on This Site (\(store.activeExtensionCount))")
+                    }
+
                     // Trailing Reload / Stop Button
                     Button {
                         hapticCounter += 1
