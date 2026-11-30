@@ -38,6 +38,8 @@ public enum PrismLogCategory: String, Codable, Sendable, CaseIterable, Identifia
     case adBlock = "AdBlock"
     case media = "Media"
     case vault = "Vault"
+    case extensions = "Extensions"
+    case devTools = "DevTools"
 
     public var id: String { rawValue }
 }
@@ -109,6 +111,11 @@ public actor PrismLogCenter {
         replacement: "<redacted-private-url>"
     )
 
+    private static let privateExtensionURLRule: RedactionRule? = RedactionRule(
+        #"prism-ext://[^\s"'<>]+"#,
+        replacement: "<redacted-private-ext-url>"
+    )
+
     private static let redactionRules: [RedactionRule] = [
         // Query string tokens & secrets
         RedactionRule(
@@ -128,6 +135,23 @@ public actor PrismLogCenter {
         RedactionRule(#"(?i)(pin\s*[:=]\s*)\d{4,}"#, replacement: "$1<redacted>"),
         // PrivateVault paths including spaces and percent-encoded separators/characters
         RedactionRule(#"(?i)PrivateVault(?:/|%2F)[^\r\n"'<>]+"#, replacement: "PrivateVault/<redacted>"),
+        // Extension storage payloads (chrome.storage & GM_setValue)
+        RedactionRule(
+            #"(?i)(chrome\.storage\.(?:local|sync|session|managed)\.(?:set|get)\s*\()[^)]*\)"#,
+            replacement: "$1<redacted-storage-payload>)"
+        ),
+        RedactionRule(
+            #"(?i)(chrome\.storage\.(?:local|sync|session|managed)\s*[:=]\s*)[^\r\n]+"#,
+            replacement: "$1<redacted-storage-payload>"
+        ),
+        RedactionRule(
+            #"(?i)(GM_setValue\s*\(\s*['"][^'"]+['"]\s*,\s*)[^)]*\)"#,
+            replacement: "$1<redacted-gm-payload>)"
+        ),
+        RedactionRule(
+            #"(?i)(GM_setValue\s*[:=]\s*)[^\r\n]+"#,
+            replacement: "$1<redacted-gm-payload>"
+        ),
     ].compactMap { $0 }
 
     private static let recordPipeline: AsyncStream<PendingRecord>.Continuation = {
@@ -259,8 +283,13 @@ public actor PrismLogCenter {
     /// Strict privacy redaction before any log leaves memory or hits disk.
     public nonisolated static func redact(_ raw: String, isPrivateContext: Bool = false) -> String {
         var text = raw
-        if isPrivateContext, let privateURLRule {
-            text = apply(privateURLRule, to: text)
+        if isPrivateContext {
+            if let privateURLRule {
+                text = apply(privateURLRule, to: text)
+            }
+            if let privateExtensionURLRule {
+                text = apply(privateExtensionURLRule, to: text)
+            }
         }
         for rule in redactionRules {
             text = apply(rule, to: text)

@@ -67,6 +67,8 @@ public enum VaultSchemaRegistry: Sendable {
             HistoryRecord.self,
             VaultItemRecord.self,
             SitePreferenceRecord.self,
+            ExtensionRecord.self,
+            ExtensionPermissionRecord.self,
         ])
     }
 
