@@ -84,6 +84,14 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
         items.filter(\.isActive).count
     }
 
+    public var completedCount: Int {
+        items.filter { $0.state == .completed }.count
+    }
+
+    public var pausedCount: Int {
+        items.filter { $0.state == .paused }.count
+    }
+
     public var aggregateBytesPerSecond: UInt64 {
         items.filter(\.isActive).reduce(0) { $0 &+ $1.speedBytesPerSecond }
     }
@@ -731,6 +739,27 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
         try await removeFromHistory(id)
         if let finalizedURL, FileManager.default.fileExists(atPath: finalizedURL.path) {
             try? FileManager.default.removeItem(at: finalizedURL)
+        }
+    }
+
+    public func pauseAllActive() async {
+        let activeIDs = items.filter(\.isActive).map(\.id)
+        for id in activeIDs {
+            try? await pause(id)
+        }
+    }
+
+    public func resumeAllPaused() async {
+        let pausedIDs = items.filter { $0.state == .paused }.map(\.id)
+        for id in pausedIDs {
+            try? await resume(id)
+        }
+    }
+
+    public func clearCompletedHistory() async {
+        let completedIDs = items.filter { $0.state == .completed }.map(\.id)
+        for id in completedIDs {
+            try? await removeFromHistory(id)
         }
     }
 
