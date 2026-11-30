@@ -932,19 +932,29 @@ private struct VaultPINSetupView: View {
                         feedbackMessage = "PIN entries do not match."
                         return
                     }
-                    if authService.configurePIN(newPIN) {
-                        newPIN = ""
-                        confirmPIN = ""
-                        feedbackMessage = "Custom Private Vault PIN saved securely in Keychain."
-                    } else {
-                        feedbackMessage = authService.lastErrorMessage ?? "Failed to save PIN."
+                    let candidatePIN = newPIN
+                    Task { @MainActor in
+                        if !authService.isPrivateUnlocked {
+                            let ok = await authService.authenticate(reason: "Authenticate to update your Private Vault PIN")
+                            guard ok else {
+                                feedbackMessage = authService.lastErrorMessage ?? "Authentication required to save PIN."
+                                return
+                            }
+                        }
+                        if authService.configurePIN(candidatePIN) {
+                            newPIN = ""
+                            confirmPIN = ""
+                            feedbackMessage = "Custom Private Vault PIN saved securely in Keychain."
+                        } else {
+                            feedbackMessage = authService.lastErrorMessage ?? "Failed to save PIN."
+                        }
                     }
                 }
                 .disabled(newPIN.count < 4 || confirmPIN.count < 4)
             } header: {
                 Text("Custom Backup PIN")
             } footer: {
-                Text("Stored as a salted SHA-256 hash in iOS Keychain. Works as a fallback alongside \(authService.biometryLabel).")
+                Text("Stored as a salted PBKDF2-HMAC-SHA256 hash in iOS Keychain. Works as a fallback alongside \(authService.biometryLabel).")
             }
 
             if let feedbackMessage {
@@ -958,8 +968,20 @@ private struct VaultPINSetupView: View {
             if authService.hasConfiguredPIN {
                 Section {
                     Button("Remove Custom PIN", role: .destructive) {
-                        authService.removeConfiguredPIN()
-                        feedbackMessage = "Custom PIN removed."
+                        Task { @MainActor in
+                            if !authService.isPrivateUnlocked {
+                                let ok = await authService.authenticate(reason: "Authenticate to remove your Private Vault PIN")
+                                guard ok else {
+                                    feedbackMessage = authService.lastErrorMessage ?? "Authentication required to remove PIN."
+                                    return
+                                }
+                            }
+                            if authService.removeConfiguredPIN() {
+                                feedbackMessage = "Custom PIN removed."
+                            } else {
+                                feedbackMessage = authService.lastErrorMessage ?? "Failed to remove PIN."
+                            }
+                        }
                     }
                 }
             }
