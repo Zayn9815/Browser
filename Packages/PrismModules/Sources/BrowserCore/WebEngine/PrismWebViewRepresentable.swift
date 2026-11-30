@@ -90,49 +90,52 @@ public struct PrismWebViewRepresentable: UIViewRepresentable {
             observations = [
                 webView.observe(\.title, options: [.new]) { [weak self] view, _ in
                     Task { @MainActor [weak self, weak view] in
-                        guard let self, let view else { return }
+                        guard let self, let view, self.boundWebView === view else { return }
                         self.emitSnapshot(from: view)
                     }
                 },
                 webView.observe(\.url, options: [.new]) { [weak self] view, _ in
                     Task { @MainActor [weak self, weak view] in
-                        guard let self, let view else { return }
+                        guard let self, let view, self.boundWebView === view else { return }
                         self.emitSnapshot(from: view)
                     }
                 },
                 webView.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
                     Task { @MainActor [weak self, weak view] in
-                        guard let self, let view else { return }
+                        guard let self, let view, self.boundWebView === view else { return }
                         self.emitSnapshot(from: view)
                     }
                 },
                 webView.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
                     Task { @MainActor [weak self, weak view] in
-                        guard let self, let view else { return }
+                        guard let self, let view, self.boundWebView === view else { return }
                         self.emitSnapshot(from: view)
                     }
                 },
                 webView.observe(\.canGoBack, options: [.new]) { [weak self] view, _ in
                     Task { @MainActor [weak self, weak view] in
-                        guard let self, let view else { return }
+                        guard let self, let view, self.boundWebView === view else { return }
                         self.emitSnapshot(from: view)
                     }
                 },
                 webView.observe(\.canGoForward, options: [.new]) { [weak self] view, _ in
                     Task { @MainActor [weak self, weak view] in
-                        guard let self, let view else { return }
+                        guard let self, let view, self.boundWebView === view else { return }
                         self.emitSnapshot(from: view)
                     }
                 },
                 webView.observe(\.hasOnlySecureContent, options: [.new]) { [weak self] view, _ in
                     Task { @MainActor [weak self, weak view] in
-                        guard let self, let view else { return }
+                        guard let self, let view, self.boundWebView === view else { return }
                         self.emitSnapshot(from: view)
                     }
                 },
             ]
 
-            emitSnapshot(from: webView)
+            Task { @MainActor [weak self, weak webView] in
+                guard let self, let webView, self.boundWebView === webView else { return }
+                self.emitSnapshot(from: webView)
+            }
         }
 
         public func unbind() {

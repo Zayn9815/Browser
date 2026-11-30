@@ -43,7 +43,61 @@ public struct BrowserSettingsSnapshot: Codable, Sendable, Equatable {
     public var autoCloseIncognitoOnBackground: Bool = false
     public var privacyCurtainEnabled: Bool = true
 
+    public enum CodingKeys: String, CodingKey {
+        case blockAdsEasyList
+        case blockTrackersEasyPrivacy
+        case youTubeAdShieldEnabled
+        case blockPopups
+        case httpsOnlyEnabled
+        case stripTrackingParameters
+        case blockJavaScript
+        case searchBarPosition
+        case defaultPageZoom
+        case defaultRequestDesktopSite
+        case autoHideToolbarOnScroll
+        case openExternalAppLinks
+        case homepageURLString
+        case mediaInterceptionEnabled
+        case autoPlayVideos
+        case autoLockLandscapeInPlayer
+        case maxLiveWebViews
+        case restoreTabsOnStartup
+        case autoCloseIncognitoOnBackground
+        case privacyCurtainEnabled
+    }
+
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let defaults = BrowserSettingsSnapshot()
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        self.blockAdsEasyList = try container.decodeIfPresent(Bool.self, forKey: .blockAdsEasyList) ?? defaults.blockAdsEasyList
+        self.blockTrackersEasyPrivacy = try container.decodeIfPresent(Bool.self, forKey: .blockTrackersEasyPrivacy) ?? defaults.blockTrackersEasyPrivacy
+        self.youTubeAdShieldEnabled = try container.decodeIfPresent(Bool.self, forKey: .youTubeAdShieldEnabled) ?? defaults.youTubeAdShieldEnabled
+        self.blockPopups = try container.decodeIfPresent(Bool.self, forKey: .blockPopups) ?? defaults.blockPopups
+        self.httpsOnlyEnabled = try container.decodeIfPresent(Bool.self, forKey: .httpsOnlyEnabled) ?? defaults.httpsOnlyEnabled
+        self.stripTrackingParameters = try container.decodeIfPresent(Bool.self, forKey: .stripTrackingParameters) ?? defaults.stripTrackingParameters
+        self.blockJavaScript = try container.decodeIfPresent(Bool.self, forKey: .blockJavaScript) ?? defaults.blockJavaScript
+
+        self.searchBarPosition = (try? container.decodeIfPresent(SearchBarPosition.self, forKey: .searchBarPosition)) ?? defaults.searchBarPosition
+        let rawZoom = try container.decodeIfPresent(Double.self, forKey: .defaultPageZoom) ?? defaults.defaultPageZoom
+        self.defaultPageZoom = rawZoom.isFinite ? min(1.50, max(0.75, rawZoom)) : defaults.defaultPageZoom
+        self.defaultRequestDesktopSite = try container.decodeIfPresent(Bool.self, forKey: .defaultRequestDesktopSite) ?? defaults.defaultRequestDesktopSite
+        self.autoHideToolbarOnScroll = try container.decodeIfPresent(Bool.self, forKey: .autoHideToolbarOnScroll) ?? defaults.autoHideToolbarOnScroll
+        self.openExternalAppLinks = try container.decodeIfPresent(Bool.self, forKey: .openExternalAppLinks) ?? defaults.openExternalAppLinks
+        self.homepageURLString = try container.decodeIfPresent(String.self, forKey: .homepageURLString) ?? defaults.homepageURLString
+
+        self.mediaInterceptionEnabled = try container.decodeIfPresent(Bool.self, forKey: .mediaInterceptionEnabled) ?? defaults.mediaInterceptionEnabled
+        self.autoPlayVideos = try container.decodeIfPresent(Bool.self, forKey: .autoPlayVideos) ?? defaults.autoPlayVideos
+        self.autoLockLandscapeInPlayer = try container.decodeIfPresent(Bool.self, forKey: .autoLockLandscapeInPlayer) ?? defaults.autoLockLandscapeInPlayer
+
+        let rawMaxLive = try container.decodeIfPresent(Int.self, forKey: .maxLiveWebViews) ?? defaults.maxLiveWebViews
+        self.maxLiveWebViews = min(8, max(2, rawMaxLive))
+        self.restoreTabsOnStartup = try container.decodeIfPresent(Bool.self, forKey: .restoreTabsOnStartup) ?? defaults.restoreTabsOnStartup
+        self.autoCloseIncognitoOnBackground = try container.decodeIfPresent(Bool.self, forKey: .autoCloseIncognitoOnBackground) ?? defaults.autoCloseIncognitoOnBackground
+        self.privacyCurtainEnabled = try container.decodeIfPresent(Bool.self, forKey: .privacyCurtainEnabled) ?? defaults.privacyCurtainEnabled
+    }
 
     public var enabledAdBlockSourceLists: Set<String> {
         var lists: Set<String> = []

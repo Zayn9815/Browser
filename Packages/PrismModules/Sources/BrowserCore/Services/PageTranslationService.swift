@@ -38,14 +38,6 @@ public struct DOMTextSegment: Codable, Sendable {
     }
 }
 
-public struct UncheckedTranslationSessionBox: @unchecked Sendable {
-    public let session: TranslationSession
-
-    public init(_ session: TranslationSession) {
-        self.session = session
-    }
-}
-
 /// Manages Apple's native on-device `Translation` framework (`TranslationSession`) in-place DOM translation
 /// with instant revert-to-original and one-tap Google Translate web fallback.
 @Observable
@@ -58,13 +50,15 @@ public final class PageTranslationService {
     public var statusMessage: String?
     public var showGoogleFallbackOffer: Bool = false
     public var configuration: TranslationSession.Configuration?
+    public private(set) var activeGenerationID: UUID = UUID()
+    public private(set) var activeTargetURL: URL?
 
     private weak var targetWebView: WKWebView?
 
     public init() {}
 
     public func beginTranslation(in webView: WKWebView?, target: TranslationTargetLanguage? = nil) {
-        guard let webView, webView.url != nil else {
+        guard let webView, let url = webView.url else {
             statusMessage = "Open a webpage first to translate."
             return
         }
@@ -72,6 +66,8 @@ public final class PageTranslationService {
             selectedTarget = target
         }
         targetWebView = webView
+        activeGenerationID = UUID()
+        activeTargetURL = url
         isBannerVisible = true
         isTranslating = true
         showGoogleFallbackOffer = false
@@ -90,12 +86,12 @@ public final class PageTranslationService {
 
     public nonisolated static func translateSegments(
         _ segments: [DOMTextSegment],
-        using box: UncheckedTranslationSessionBox
+        using session: sending TranslationSession
     ) async throws -> [DOMTextSegment] {
         let requests = segments.map {
             TranslationSession.Request(sourceText: $0.text, clientIdentifier: $0.id)
         }
-        let responses = try await box.session.translations(from: requests)
+        let responses = try await session.translations(from: requests)
         return responses.compactMap { resp in
             guard let id = resp.clientIdentifier else { return nil }
             return DOMTextSegment(id: id, text: resp.targetText)
@@ -117,11 +113,27 @@ public final class PageTranslationService {
         return segments
     }
 
-    public func applyTranslatedSegments(_ translatedSegments: [DOMTextSegment]) async throws {
+    public func applyTranslatedSegments(
+        _ translatedSegments: [DOMTextSegment],
+        generationID: UUID? = nil,
+        expectedURL: URL? = nil
+    ) async throws {
+        if let generationID, generationID != activeGenerationID {
+            return
+        }
         guard let webView = targetWebView else {
             isTranslating = false
             return
         }
+        if let expectedURL, webView.url != expectedURL {
+            isTranslating = false
+            return
+        }
+        if expectedURL == nil, let activeTargetURL, webView.url != activeTargetURL {
+            isTranslating = false
+            return
+        }
+
         let encodedData = try JSONEncoder().encode(translatedSegments)
         guard let encodedJSON = String(data: encodedData, encoding: .utf8) else {
             isTranslating = false
@@ -154,6 +166,7 @@ public final class PageTranslationService {
     }
 
     public func restoreOriginal() {
+        activeGenerationID = UUID()
         guard let webView = targetWebView else {
             dismissBanner()
             return
@@ -169,6 +182,8 @@ public final class PageTranslationService {
     }
 
     public func dismissBanner() {
+        activeGenerationID = UUID()
+        activeTargetURL = nil
         isBannerVisible = false
         isTranslating = false
         showGoogleFallbackOffer = false
