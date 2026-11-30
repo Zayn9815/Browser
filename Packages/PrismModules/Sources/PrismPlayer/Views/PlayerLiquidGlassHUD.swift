@@ -1,94 +1,107 @@
+import Observation
 import PrismCore
 import SwiftUI
 
-public struct PlayerLiquidGlassHUD: View {
+@Observable
+@MainActor
+public final class PlayerHUDViewModel {
     public let source: PlayableSource
     public let coreKind: PlaybackCoreKind
-    public let isPlaying: Bool
-    public let currentTimeSeconds: Double
-    public let durationSeconds: Double
-    public let bufferedSeconds: Double
-    public let playbackRate: Float
-    public let aspectMode: PlayerAspectMode
-    public let isPiPSupported: Bool
-    public let isLandscapeLocked: Bool
-    public let isHUDVisible: Bool
-    public let isHUDLocked: Bool
-    public let activeIndicator: ActivePlayerGestureIndicator?
-    public let audioTracks: [PlayerMediaTrack]
-    public let subtitleTracks: [PlayerMediaTrack]
-    public let selectedAudioTrackID: Int?
-    public let selectedSubtitleTrackID: Int?
     public let canDownload: Bool
 
-    public let onClose: () -> Void
-    public let onTogglePlayPause: () -> Void
-    public let onSkip: (Double) -> Void
-    public let onSeek: (Double) -> Void
-    public let onSelectSpeed: (Float) -> Void
-    public let onCycleAspectMode: () -> Void
-    public let onTogglePiP: () -> Void
-    public let onToggleOrientation: () -> Void
-    public let onToggleLock: () -> Void
-    public let onSelectAudioTrack: (Int) -> Void
-    public let onSelectSubtitleTrack: (Int?) -> Void
-    public let onTapDownload: () -> Void
+    private let avEngine: NativeAVPlayerEngine
+    private let mpvEngine: MPVUniversalEngine
+    private let orientationController: OrientationLockController
 
-    @State private var isDraggingSlider = false
-    @State private var sliderTimeSeconds: Double = 0
-    @State private var showSpeedSheet = false
-    @State private var showTracksSheet = false
-    @State private var hapticCounter = 0
+    public var isHUDVisible: Bool = true
+    public var isHUDLocked: Bool = false
+    public var activeIndicator: ActivePlayerGestureIndicator?
+
+    public var onClose: () -> Void
+    public var onTogglePlayPause: () -> Void
+    public var onSkip: (Double) -> Void
+    public var onSeek: (Double) -> Void
+    public var onSelectSpeed: (Float) -> Void
+    public var onCycleAspectMode: () -> Void
+    public var onTogglePiP: () -> Void
+    public var onToggleOrientation: () -> Void
+    public var onToggleLock: () -> Void
+    public var onSelectAudioTrack: (Int) -> Void
+    public var onSelectSubtitleTrack: (Int?) -> Void
+    public var onTapDownload: () -> Void
+
+    public var isPlaying: Bool {
+        coreKind == .nativeAVPlayer ? avEngine.isPlaying : mpvEngine.isPlaying
+    }
+
+    public var currentTimeSeconds: Double {
+        coreKind == .nativeAVPlayer ? avEngine.currentTimeSeconds : mpvEngine.currentTimeSeconds
+    }
+
+    public var durationSeconds: Double {
+        coreKind == .nativeAVPlayer ? avEngine.durationSeconds : mpvEngine.durationSeconds
+    }
+
+    public var bufferedSeconds: Double {
+        coreKind == .nativeAVPlayer ? avEngine.bufferedSeconds : mpvEngine.bufferedSeconds
+    }
+
+    public var playbackRate: Float {
+        coreKind == .nativeAVPlayer ? avEngine.playbackRate : mpvEngine.playbackRate
+    }
+
+    public var aspectMode: PlayerAspectMode {
+        coreKind == .nativeAVPlayer ? avEngine.aspectMode : mpvEngine.aspectMode
+    }
+
+    public var isPiPSupported: Bool {
+        coreKind == .nativeAVPlayer && avEngine.isPiPSupported
+    }
+
+    public var isLandscapeLocked: Bool {
+        orientationController.isCurrentlyLandscape
+    }
+
+    public var audioTracks: [PlayerMediaTrack] {
+        coreKind == .nativeAVPlayer ? avEngine.audioTracks : mpvEngine.audioTracks
+    }
+
+    public var subtitleTracks: [PlayerMediaTrack] {
+        coreKind == .nativeAVPlayer ? avEngine.subtitleTracks : mpvEngine.subtitleTracks
+    }
+
+    public var selectedAudioTrackID: Int? {
+        coreKind == .nativeAVPlayer ? avEngine.selectedAudioTrackID : mpvEngine.selectedAudioTrackID
+    }
+
+    public var selectedSubtitleTrackID: Int? {
+        coreKind == .nativeAVPlayer ? avEngine.selectedSubtitleTrackID : mpvEngine.selectedSubtitleTrackID
+    }
 
     public init(
         source: PlayableSource,
-        coreKind: PlaybackCoreKind,
-        isPlaying: Bool,
-        currentTimeSeconds: Double,
-        durationSeconds: Double,
-        bufferedSeconds: Double,
-        playbackRate: Float,
-        aspectMode: PlayerAspectMode,
-        isPiPSupported: Bool,
-        isLandscapeLocked: Bool,
-        isHUDVisible: Bool,
-        isHUDLocked: Bool,
-        activeIndicator: ActivePlayerGestureIndicator?,
-        audioTracks: [PlayerMediaTrack],
-        subtitleTracks: [PlayerMediaTrack],
-        selectedAudioTrackID: Int?,
-        selectedSubtitleTrackID: Int?,
+        avEngine: NativeAVPlayerEngine,
+        mpvEngine: MPVUniversalEngine,
+        orientationController: OrientationLockController,
         canDownload: Bool,
-        onClose: @escaping () -> Void,
-        onTogglePlayPause: @escaping () -> Void,
-        onSkip: @escaping (Double) -> Void,
-        onSeek: @escaping (Double) -> Void,
-        onSelectSpeed: @escaping (Float) -> Void,
-        onCycleAspectMode: @escaping () -> Void,
-        onTogglePiP: @escaping () -> Void,
-        onToggleOrientation: @escaping () -> Void,
-        onToggleLock: @escaping () -> Void,
-        onSelectAudioTrack: @escaping (Int) -> Void,
-        onSelectSubtitleTrack: @escaping (Int?) -> Void,
-        onTapDownload: @escaping () -> Void
+        onClose: @escaping () -> Void = {},
+        onTogglePlayPause: @escaping () -> Void = {},
+        onSkip: @escaping (Double) -> Void = { _ in },
+        onSeek: @escaping (Double) -> Void = { _ in },
+        onSelectSpeed: @escaping (Float) -> Void = { _ in },
+        onCycleAspectMode: @escaping () -> Void = {},
+        onTogglePiP: @escaping () -> Void = {},
+        onToggleOrientation: @escaping () -> Void = {},
+        onToggleLock: @escaping () -> Void = {},
+        onSelectAudioTrack: @escaping (Int) -> Void = { _ in },
+        onSelectSubtitleTrack: @escaping (Int?) -> Void = { _ in },
+        onTapDownload: @escaping () -> Void = {}
     ) {
         self.source = source
-        self.coreKind = coreKind
-        self.isPlaying = isPlaying
-        self.currentTimeSeconds = currentTimeSeconds
-        self.durationSeconds = durationSeconds
-        self.bufferedSeconds = bufferedSeconds
-        self.playbackRate = playbackRate
-        self.aspectMode = aspectMode
-        self.isPiPSupported = isPiPSupported
-        self.isLandscapeLocked = isLandscapeLocked
-        self.isHUDVisible = isHUDVisible
-        self.isHUDLocked = isHUDLocked
-        self.activeIndicator = activeIndicator
-        self.audioTracks = audioTracks
-        self.subtitleTracks = subtitleTracks
-        self.selectedAudioTrackID = selectedAudioTrackID
-        self.selectedSubtitleTrackID = selectedSubtitleTrackID
+        self.coreKind = source.preferredEngineType
+        self.avEngine = avEngine
+        self.mpvEngine = mpvEngine
+        self.orientationController = orientationController
         self.canDownload = canDownload
         self.onClose = onClose
         self.onTogglePlayPause = onTogglePlayPause
@@ -103,28 +116,51 @@ public struct PlayerLiquidGlassHUD: View {
         self.onSelectSubtitleTrack = onSelectSubtitleTrack
         self.onTapDownload = onTapDownload
     }
+}
+
+public struct PlayerLiquidGlassHUD: View {
+    @Bindable public var viewModel: PlayerHUDViewModel
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var themeEngine = PrismThemeEngine.shared
+    @State private var isDraggingSlider = false
+    @State private var sliderTimeSeconds: Double = 0
+    @State private var showSpeedSheet = false
+    @State private var showTracksSheet = false
+    @State private var hapticCounter = 0
+
+    public init(viewModel: PlayerHUDViewModel) {
+        self.viewModel = viewModel
+    }
+
+    private var bufferedFraction: Double {
+        guard viewModel.durationSeconds > 0, viewModel.bufferedSeconds.isFinite else { return 0 }
+        return min(max(viewModel.bufferedSeconds / viewModel.durationSeconds, 0), 1)
+    }
 
     public var body: some View {
+        let tokens = themeEngine.tokens
         ZStack {
-            if let activeIndicator {
-                gestureIndicatorBadge(activeIndicator)
+            if let activeIndicator = viewModel.activeIndicator {
+                gestureIndicatorBadge(activeIndicator, tokens: tokens)
                     .transition(.opacity)
             }
 
-            if isHUDVisible {
-                if isHUDLocked {
+            if viewModel.isHUDVisible {
+                if viewModel.isHUDLocked {
                     lockedHUDOverlay
                 } else {
-                    fullHUDOverlay
+                    fullHUDOverlay(tokens: tokens)
                 }
             }
         }
         .sensoryFeedback(.impact(flexibility: .solid, intensity: 0.7), trigger: hapticCounter)
         .sheet(isPresented: $showSpeedSheet) {
-            speedPickerSheet
+            speedPickerSheet(tokens: tokens)
         }
         .sheet(isPresented: $showTracksSheet) {
-            tracksPickerSheet
+            tracksPickerSheet(tokens: tokens)
         }
     }
 
@@ -134,17 +170,18 @@ public struct PlayerLiquidGlassHUD: View {
                 Spacer()
                 Button {
                     hapticCounter += 1
-                    onToggleLock()
+                    viewModel.onToggleLock()
                 } label: {
                     Label("Unlock", systemImage: "lock.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .glassEffect(.clear.interactive(), in: .capsule)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 44)
+                        .playerHUDCapsuleSurface(reduceTransparency: reduceTransparency, interactive: true)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("Unlock Controls")
             }
             .padding(.horizontal, 20)
             .padding(.top, 16)
@@ -152,258 +189,354 @@ public struct PlayerLiquidGlassHUD: View {
         }
     }
 
-    private var fullHUDOverlay: some View {
-        VStack(spacing: 0) {
-            // Top Liquid Glass Bar (Clear Glass over Video)
-            GlassEffectContainer(spacing: 12) {
+    private func fullHUDOverlay(tokens: PrismThemeTokens) -> some View {
+        ZStack {
+            // Top & bottom dark gradient scrims for guaranteed contrast over bright video frames
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [Color.black.opacity(reduceTransparency ? 0.82 : 0.65), Color.clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 120)
+
+                Spacer()
+
+                LinearGradient(
+                    colors: [Color.clear, Color.black.opacity(reduceTransparency ? 0.86 : 0.72)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 170)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
+            VStack(spacing: 0) {
+                // Top Bar (Overflow Menu sits OUTSIDE GlassEffectContainer in compact width)
                 HStack(spacing: 10) {
-                    Button {
-                        hapticCounter += 1
-                        onClose()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .glassEffect(.clear.interactive(), in: .circle)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Close Player")
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(source.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text(coreKind == .nativeAVPlayer ? "AVPlayer Hardware" : "libmpv + VideoToolbox")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.75))
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .glassEffect(.clear, in: .capsule)
-
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 8) {
-                        if isPiPSupported {
+                    GlassEffectContainer(spacing: 10) {
+                        HStack(spacing: 10) {
                             Button {
                                 hapticCounter += 1
-                                onTogglePiP()
+                                viewModel.onClose()
                             } label: {
-                                Image(systemName: "pip.enter")
-                                    .font(.subheadline.weight(.semibold))
+                                Image(systemName: "xmark")
+                                    .font(.subheadline.weight(.bold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 40, height: 40)
-                                    .glassEffect(.clear.interactive(), in: .circle)
+                                    .frame(width: 44, height: 44)
+                                    .playerHUDCircleSurface(reduceTransparency: reduceTransparency, interactive: true)
                                     .contentShape(Circle())
                             }
                             .buttonStyle(.borderless)
-                            .accessibilityLabel("Picture in Picture")
-                        }
+                            .accessibilityLabel("Close Player")
 
-                        Button {
-                            hapticCounter += 1
-                            onToggleOrientation()
-                        } label: {
-                            Image(systemName: isLandscapeLocked ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                            Text(viewModel.source.title)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 40, height: 40)
-                                .glassEffect(.clear.interactive(), in: .circle)
+                                .lineLimit(1)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 44)
+                                .playerHUDCapsuleSurface(reduceTransparency: reduceTransparency, interactive: false)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if horizontalSizeClass == .compact {
+                        compactTopBarOverflowMenu(tokens: tokens)
+                    } else {
+                        GlassEffectContainer(spacing: 8) {
+                            expandedTopBarActions(tokens: tokens)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                Spacer()
+
+                // Center Playback Transport Cluster
+                GlassEffectContainer(spacing: 16) {
+                    HStack(spacing: 24) {
+                        Button {
+                            hapticCounter += 1
+                            viewModel.onSkip(-10)
+                        } label: {
+                            Image(systemName: "gobackward.10")
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 52, height: 52)
+                                .playerHUDCircleSurface(reduceTransparency: reduceTransparency, interactive: true)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.borderless)
-                        .accessibilityLabel("Rotate Orientation")
+                        .accessibilityLabel("Rewind 10 seconds")
 
                         Button {
                             hapticCounter += 1
-                            onToggleLock()
+                            viewModel.onTogglePlayPause()
                         } label: {
-                            Image(systemName: "lock.open.fill")
-                                .font(.subheadline.weight(.semibold))
+                            Image(systemName: viewModel.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.title.weight(.bold))
                                 .foregroundStyle(.white)
-                                .frame(width: 40, height: 40)
-                                .glassEffect(.clear.interactive(), in: .circle)
+                                .frame(width: 68, height: 68)
+                                .playerHUDCircleSurface(reduceTransparency: reduceTransparency, interactive: true)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.borderless)
-                        .accessibilityLabel("Lock Controls")
+                        .accessibilityLabel(viewModel.isPlaying ? "Pause" : "Play")
 
-                        if canDownload {
-                            Button {
-                                hapticCounter += 1
-                                onTapDownload()
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "arrow.down.circle.fill")
-                                        .font(.subheadline.weight(.bold))
-                                    Text("Download")
-                                        .font(.caption.weight(.bold))
-                                }
+                        Button {
+                            hapticCounter += 1
+                            viewModel.onSkip(10)
+                        } label: {
+                            Image(systemName: "goforward.10")
+                                .font(.title2.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .frame(height: 40)
-                                .glassEffect(
-                                    .clear.tint(Color(red: 220.0 / 255.0, green: 20.0 / 255.0, blue: 60.0 / 255.0)).interactive(),
-                                    in: .capsule
-                                )
-                                .contentShape(Capsule())
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Download Stream")
+                                .frame(width: 52, height: 52)
+                                .playerHUDCircleSurface(reduceTransparency: reduceTransparency, interactive: true)
+                                .contentShape(Circle())
                         }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Forward 10 seconds")
                     }
                 }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
 
-            Spacer()
+                Spacer()
 
-            // Center Playback Transport Cluster
-            GlassEffectContainer(spacing: 16) {
-                HStack(spacing: 24) {
-                    Button {
-                        hapticCounter += 1
-                        onSkip(-10)
-                    } label: {
-                        Image(systemName: "gobackward.10")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 52, height: 52)
-                            .glassEffect(.clear.interactive(), in: .circle)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Rewind 10 seconds")
-
-                    Button {
-                        hapticCounter += 1
-                        onTogglePlayPause()
-                    } label: {
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 68, height: 68)
-                            .glassEffect(.clear.interactive(), in: .circle)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel(isPlaying ? "Pause" : "Play")
-
-                    Button {
-                        hapticCounter += 1
-                        onSkip(10)
-                    } label: {
-                        Image(systemName: "goforward.10")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 52, height: 52)
-                            .glassEffect(.clear.interactive(), in: .circle)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Forward 10 seconds")
-                }
-            }
-
-            Spacer()
-
-            // Bottom Timeline & Utility Bar
-            VStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    Text(Self.formatTimestamp(isDraggingSlider ? sliderTimeSeconds : currentTimeSeconds))
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .frame(minWidth: 48, alignment: .leading)
-
-                    Slider(
-                        value: Binding(
-                            get: {
-                                isDraggingSlider ? sliderTimeSeconds : currentTimeSeconds
-                            },
-                            set: { newVal in
-                                sliderTimeSeconds = newVal
-                            }
-                        ),
-                        in: 0...max(durationSeconds, 1.0),
-                        onEditingChanged: { editing in
-                            isDraggingSlider = editing
-                            if !editing {
-                                onSeek(sliderTimeSeconds)
-                            }
-                        }
-                    )
-                    .tint(Color(red: 220.0 / 255.0, green: 20.0 / 255.0, blue: 60.0 / 255.0))
-
-                    Text(Self.formatTimestamp(durationSeconds))
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.82))
-                        .frame(minWidth: 48, alignment: .trailing)
-                }
-
-                GlassEffectContainer(spacing: 12) {
+                // Bottom Timeline & Utility Bar
+                VStack(spacing: 10) {
                     HStack(spacing: 10) {
-                        Button {
-                            hapticCounter += 1
-                            showSpeedSheet = true
-                        } label: {
-                            Text(String(format: "%.2gx", playbackRate))
-                                .font(.caption.weight(.bold).monospacedDigit())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .glassEffect(.clear.interactive(), in: .capsule)
-                                .contentShape(Capsule())
+                        Text(Self.formatTimestamp(isDraggingSlider ? sliderTimeSeconds : viewModel.currentTimeSeconds))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .frame(minWidth: 48, alignment: .leading)
+
+                        Slider(
+                            value: Binding(
+                                get: {
+                                    isDraggingSlider ? sliderTimeSeconds : viewModel.currentTimeSeconds
+                                },
+                                set: { newVal in
+                                    sliderTimeSeconds = newVal
+                                }
+                            ),
+                            in: 0...max(viewModel.durationSeconds, 1.0),
+                            onEditingChanged: { editing in
+                                isDraggingSlider = editing
+                                if !editing {
+                                    viewModel.onSeek(sliderTimeSeconds)
+                                }
+                            }
+                        )
+                        .tint(tokens.accent)
+                        .background(alignment: .leading) {
+                            GeometryReader { geo in
+                                Capsule()
+                                    .fill(Color.white.opacity(0.32))
+                                    .frame(width: geo.size.width * CGFloat(bufferedFraction), height: 4)
+                                    .frame(maxHeight: .infinity, alignment: .center)
+                            }
+                            .allowsHitTesting(false)
                         }
-                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Playback Timeline")
+                        .accessibilityValue(
+                            "\(Self.formatTimestamp(isDraggingSlider ? sliderTimeSeconds : viewModel.currentTimeSeconds)) of \(Self.formatTimestamp(viewModel.durationSeconds))"
+                        )
 
-                        Button {
-                            hapticCounter += 1
-                            onCycleAspectMode()
-                        } label: {
-                            Label(aspectMode.rawValue, systemImage: "aspectratio")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .glassEffect(.clear.interactive(), in: .capsule)
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.borderless)
+                        Text(Self.formatTimestamp(viewModel.durationSeconds))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.82))
+                            .frame(minWidth: 48, alignment: .trailing)
+                    }
 
-                        Spacer()
-
-                        if !audioTracks.isEmpty || !subtitleTracks.isEmpty {
+                    GlassEffectContainer(spacing: 10) {
+                        HStack(spacing: 10) {
                             Button {
                                 hapticCounter += 1
-                                showTracksSheet = true
+                                showSpeedSheet = true
                             } label: {
-                                Label("Audio & Subtitles", systemImage: "captions.bubble.fill")
-                                    .font(.caption.weight(.semibold))
+                                Text(String(format: "%.2gx", viewModel.playbackRate))
+                                    .font(.caption.weight(.bold).monospacedDigit())
                                     .foregroundStyle(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .glassEffect(.clear.interactive(), in: .capsule)
+                                    .padding(.horizontal, 14)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .playerHUDCapsuleSurface(reduceTransparency: reduceTransparency, interactive: true)
                                     .contentShape(Capsule())
                             }
                             .buttonStyle(.borderless)
+                            .accessibilityLabel("Playback Speed")
+                            .accessibilityValue(String(format: "%.2g times", viewModel.playbackRate))
+
+                            Button {
+                                hapticCounter += 1
+                                viewModel.onCycleAspectMode()
+                            } label: {
+                                Label(viewModel.aspectMode.rawValue, systemImage: "aspectratio")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 44)
+                                    .playerHUDCapsuleSurface(reduceTransparency: reduceTransparency, interactive: true)
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Aspect Ratio")
+                            .accessibilityValue(viewModel.aspectMode.rawValue)
+
+                            Spacer()
+
+                            if !viewModel.audioTracks.isEmpty || !viewModel.subtitleTracks.isEmpty {
+                                Button {
+                                    hapticCounter += 1
+                                    showTracksSheet = true
+                                } label: {
+                                    Label("Tracks", systemImage: "captions.bubble.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 14)
+                                        .frame(minHeight: 44)
+                                        .playerHUDCapsuleSurface(reduceTransparency: reduceTransparency, interactive: true)
+                                        .contentShape(Capsule())
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Audio and Subtitles")
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .playerHUDCardSurface(reduceTransparency: reduceTransparency, cornerRadius: 24)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .glassEffect(.clear, in: .rect(cornerRadius: 24))
-            .padding(.horizontal, 14)
-            .padding(.bottom, 12)
+        }
+    }
+
+    private func compactTopBarOverflowMenu(tokens: PrismThemeTokens) -> some View {
+        Menu {
+            if viewModel.isPiPSupported {
+                Button {
+                    hapticCounter += 1
+                    viewModel.onTogglePiP()
+                } label: {
+                    Label("Picture in Picture", systemImage: "pip.enter")
+                }
+            }
+
+            Button {
+                hapticCounter += 1
+                viewModel.onToggleOrientation()
+            } label: {
+                Label(
+                    viewModel.isLandscapeLocked ? "Rotate to Portrait" : "Rotate to Landscape",
+                    systemImage: viewModel.isLandscapeLocked ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate"
+                )
+            }
+
+            Button {
+                hapticCounter += 1
+                viewModel.onToggleLock()
+            } label: {
+                Label("Lock Controls", systemImage: "lock.fill")
+            }
+
+            if viewModel.canDownload {
+                Divider()
+                Button {
+                    hapticCounter += 1
+                    viewModel.onTapDownload()
+                } label: {
+                    Label("Download Video", systemImage: "arrow.down.circle.fill")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .playerHUDCircleSurface(reduceTransparency: reduceTransparency, interactive: true)
+                .contentShape(Circle())
+        }
+        .accessibilityLabel("More Player Options")
+    }
+
+    private func expandedTopBarActions(tokens: PrismThemeTokens) -> some View {
+        HStack(spacing: 8) {
+            if viewModel.isPiPSupported {
+                Button {
+                    hapticCounter += 1
+                    viewModel.onTogglePiP()
+                } label: {
+                    Image(systemName: "pip.enter")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .playerHUDCircleSurface(reduceTransparency: reduceTransparency, interactive: true)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Picture in Picture")
+            }
+
+            Button {
+                hapticCounter += 1
+                viewModel.onToggleOrientation()
+            } label: {
+                Image(systemName: viewModel.isLandscapeLocked ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .playerHUDCircleSurface(reduceTransparency: reduceTransparency, interactive: true)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(viewModel.isLandscapeLocked ? "Rotate to Portrait" : "Rotate to Landscape")
+
+            Button {
+                hapticCounter += 1
+                viewModel.onToggleLock()
+            } label: {
+                Image(systemName: "lock.open.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .playerHUDCircleSurface(reduceTransparency: reduceTransparency, interactive: true)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Lock Controls")
+
+            if viewModel.canDownload {
+                Button {
+                    hapticCounter += 1
+                    viewModel.onTapDownload()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.subheadline.weight(.bold))
+                        Text("Download")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundStyle(tokens.accentText)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .playerHUDTintedCapsuleSurface(
+                        tint: tokens.accent,
+                        reduceTransparency: reduceTransparency
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Download Stream")
+            }
         }
     }
 
     @ViewBuilder
-    private func gestureIndicatorBadge(_ indicator: ActivePlayerGestureIndicator) -> some View {
+    private func gestureIndicatorBadge(_ indicator: ActivePlayerGestureIndicator, tokens: PrismThemeTokens) -> some View {
         switch indicator {
         case .brightness(let level):
             HStack(spacing: 10) {
@@ -418,7 +551,7 @@ public struct PlayerLiquidGlassHUD: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .glassEffect(.clear, in: .capsule)
+            .playerHUDCapsuleSurface(reduceTransparency: reduceTransparency, interactive: false)
 
         case .volume(let level):
             HStack(spacing: 10) {
@@ -426,14 +559,14 @@ public struct PlayerLiquidGlassHUD: View {
                     .foregroundStyle(.white)
                 ProgressView(value: level)
                     .frame(width: 110)
-                    .tint(Color(red: 220.0 / 255.0, green: 20.0 / 255.0, blue: 60.0 / 255.0))
+                    .tint(tokens.accent)
                 Text("\(Int((level * 100).rounded()))%")
                     .font(.caption.weight(.bold).monospacedDigit())
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .glassEffect(.clear, in: .capsule)
+            .playerHUDCapsuleSurface(reduceTransparency: reduceTransparency, interactive: false)
 
         case .scrub(let target, let delta, let duration):
             VStack(spacing: 4) {
@@ -442,12 +575,12 @@ public struct PlayerLiquidGlassHUD: View {
                 let sign = delta >= 0 ? "+" : "-"
                 Text("\(sign)\(Self.formatTimestamp(abs(delta)))")
                     .font(.caption.weight(.bold).monospacedDigit())
-                    .foregroundStyle(Color(red: 220.0 / 255.0, green: 20.0 / 255.0, blue: 60.0 / 255.0))
+                    .foregroundStyle(tokens.accent)
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
-            .glassEffect(.clear, in: .capsule)
+            .playerHUDCapsuleSurface(reduceTransparency: reduceTransparency, interactive: false)
 
         case .skip(let delta):
             HStack(spacing: 6) {
@@ -458,106 +591,117 @@ public struct PlayerLiquidGlassHUD: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .glassEffect(.clear, in: .capsule)
+            .playerHUDCapsuleSurface(reduceTransparency: reduceTransparency, interactive: false)
         }
     }
 
-    private var speedPickerSheet: some View {
-        let tokens = PrismThemeEngine.shared.tokens
-        return NavigationStack {
+    private func speedPickerSheet(tokens: PrismThemeTokens) -> some View {
+        NavigationStack {
             List {
                 ForEach(PlayerPlaybackSpeed.allCases) { speed in
                     Button {
-                        onSelectSpeed(speed.rawValue)
+                        viewModel.onSelectSpeed(speed.rawValue)
                         showSpeedSheet = false
                     } label: {
                         HStack {
                             Text(speed.label)
                                 .foregroundStyle(.primary)
                             Spacer()
-                            if abs(playbackRate - speed.rawValue) < 0.01 {
+                            if abs(viewModel.playbackRate - speed.rawValue) < 0.01 {
                                 Image(systemName: "checkmark")
                                     .foregroundStyle(tokens.accent)
                             }
                         }
                     }
+                    .prismGlassListRow()
                 }
-                .prismGlassListRow()
             }
             .listStyle(.insetGrouped)
             .prismThemedScrollChrome()
             .navigationTitle("Playback Speed")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { showSpeedSheet = false }
+                        .fontWeight(.semibold)
+                }
+            }
         }
         .prismThemedSheetChrome()
         .presentationDetents([.medium])
     }
 
-    private var tracksPickerSheet: some View {
-        let tokens = PrismThemeEngine.shared.tokens
-        return NavigationStack {
+    private func tracksPickerSheet(tokens: PrismThemeTokens) -> some View {
+        NavigationStack {
             List {
-                if !audioTracks.isEmpty {
+                if !viewModel.audioTracks.isEmpty {
                     Section("Audio Tracks") {
-                        ForEach(audioTracks) { track in
+                        ForEach(viewModel.audioTracks) { track in
                             Button {
-                                onSelectAudioTrack(track.id)
+                                viewModel.onSelectAudioTrack(track.id)
                                 showTracksSheet = false
                             } label: {
                                 HStack {
                                     Text(track.displayName)
                                         .foregroundStyle(.primary)
                                     Spacer()
-                                    if selectedAudioTrackID == track.id {
+                                    if viewModel.selectedAudioTrackID == track.id {
                                         Image(systemName: "checkmark")
                                             .foregroundStyle(tokens.accent)
                                     }
                                 }
                             }
+                            .prismGlassListRow()
                         }
                     }
-                    .prismGlassListRow()
                 }
 
                 Section("Subtitles") {
                     Button {
-                        onSelectSubtitleTrack(nil)
+                        viewModel.onSelectSubtitleTrack(nil)
                         showTracksSheet = false
                     } label: {
                         HStack {
                             Text("Off")
                                 .foregroundStyle(.primary)
                             Spacer()
-                            if selectedSubtitleTrackID == nil {
+                            if viewModel.selectedSubtitleTrackID == nil {
                                 Image(systemName: "checkmark")
                                     .foregroundStyle(tokens.accent)
                             }
                         }
                     }
+                    .prismGlassListRow()
 
-                    ForEach(subtitleTracks) { track in
+                    ForEach(viewModel.subtitleTracks) { track in
                         Button {
-                            onSelectSubtitleTrack(track.id)
+                            viewModel.onSelectSubtitleTrack(track.id)
                             showTracksSheet = false
                         } label: {
                             HStack {
                                 Text(track.displayName)
                                     .foregroundStyle(.primary)
                                 Spacer()
-                                if selectedSubtitleTrackID == track.id {
+                                if viewModel.selectedSubtitleTrackID == track.id {
                                     Image(systemName: "checkmark")
                                         .foregroundStyle(tokens.accent)
                                 }
                             }
                         }
+                        .prismGlassListRow()
                     }
                 }
-                .prismGlassListRow()
             }
             .listStyle(.insetGrouped)
             .prismThemedScrollChrome()
             .navigationTitle("Audio & Subtitles")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { showTracksSheet = false }
+                        .fontWeight(.semibold)
+                }
+            }
         }
         .prismThemedSheetChrome()
         .presentationDetents([.medium, .large])
@@ -573,5 +717,50 @@ public struct PlayerLiquidGlassHUD: View {
             return String(format: "%d:%02d:%02d", h, m, s)
         }
         return String(format: "%02d:%02d", m, s)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func playerHUDCircleSurface(reduceTransparency: Bool, interactive: Bool) -> some View {
+        if reduceTransparency {
+            self.background(Color.black.opacity(0.78), in: Circle())
+        } else if interactive {
+            self.glassEffect(.clear.interactive(), in: .circle)
+        } else {
+            self.glassEffect(.clear, in: .circle)
+        }
+    }
+
+    @ViewBuilder
+    func playerHUDCapsuleSurface(reduceTransparency: Bool, interactive: Bool) -> some View {
+        if reduceTransparency {
+            self.background(Color.black.opacity(0.78), in: Capsule())
+        } else if interactive {
+            self.glassEffect(.clear.interactive(), in: .capsule)
+        } else {
+            self.glassEffect(.clear, in: .capsule)
+        }
+    }
+
+    @ViewBuilder
+    func playerHUDTintedCapsuleSurface(tint: Color, reduceTransparency: Bool) -> some View {
+        if reduceTransparency {
+            self.background(tint, in: Capsule())
+        } else {
+            self.glassEffect(.clear.tint(tint).interactive(), in: .capsule)
+        }
+    }
+
+    @ViewBuilder
+    func playerHUDCardSurface(reduceTransparency: Bool, cornerRadius: CGFloat) -> some View {
+        if reduceTransparency {
+            self.background(
+                Color.black.opacity(0.84),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+        } else {
+            self.glassEffect(.clear, in: .rect(cornerRadius: cornerRadius))
+        }
     }
 }

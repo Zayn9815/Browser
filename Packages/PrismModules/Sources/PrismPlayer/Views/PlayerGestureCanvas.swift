@@ -20,11 +20,15 @@ public struct PlayerGestureCanvas: View {
 
     private enum DragMode {
         case undecided
+        case ignored
         case brightness
         case volume
         case scrub
     }
 
+    private static let edgeExclusionInset: CGFloat = 28
+
+    @GestureState private var isDraggingGesture = false
     @State private var dragMode: DragMode = .undecided
     @State private var lastDragTranslation: CGSize = .zero
     @State private var scrubStartSeconds: Double = 0
@@ -32,6 +36,7 @@ public struct PlayerGestureCanvas: View {
     @State private var lastScrubTickBucket: Int = 0
     @State private var scrubTickCounter: Int = 0
     @State private var skipHapticCounter: Int = 0
+    @State private var cumulativeSkipSeconds: Int = 0
     @State private var skipBadgeClearTask: Task<Void, Never>?
 
     public init(
@@ -78,6 +83,9 @@ public struct PlayerGestureCanvas: View {
                 )
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 12)
+                        .updating($isDraggingGesture) { _, state, _ in
+                            state = true
+                        }
                         .onChanged { value in
                             guard !isHUDLocked else { return }
                             handleDragChanged(value, in: geo.size)
@@ -88,8 +96,22 @@ public struct PlayerGestureCanvas: View {
                         }
                 )
         }
+        .onChange(of: isDraggingGesture) { wasDragging, nowDragging in
+            if wasDragging && !nowDragging && dragMode != .undecided {
+                resetInterruptedDrag()
+            }
+        }
+        .accessibilityHidden(true)
         .sensoryFeedback(.selection, trigger: scrubTickCounter)
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.75), trigger: skipHapticCounter)
+    }
+
+    private func isInsideEdgeExclusionZone(_ point: CGPoint, in size: CGSize) -> Bool {
+        let inset = Self.edgeExclusionInset
+        return point.x < inset
+            || point.x > max(inset, size.width - inset)
+            || point.y < inset
+            || point.y > max(inset, size.height - inset)
     }
 
     private func handleDoubleTap(at location: CGPoint, in size: CGSize) {
@@ -97,34 +119,50 @@ public struct PlayerGestureCanvas: View {
         if ratio < 0.35 {
             skipHapticCounter += 1
             onSkip(-10)
-            flashSkipBadge(-10)
+            flashCumulativeSkipBadge(-10)
         } else if ratio > 0.65 {
             skipHapticCounter += 1
             onSkip(10)
-            flashSkipBadge(10)
+            flashCumulativeSkipBadge(10)
         } else {
             skipHapticCounter += 1
+            cumulativeSkipSeconds = 0
             onTogglePlayPause()
         }
     }
 
-    private func flashSkipBadge(_ delta: Int) {
-        activeIndicator = .skip(deltaSeconds: delta)
+    private func flashCumulativeSkipBadge(_ step: Int) {
+        if case .skip = activeIndicator,
+           (cumulativeSkipSeconds > 0 && step > 0) || (cumulativeSkipSeconds < 0 && step < 0) {
+            cumulativeSkipSeconds += step
+        } else {
+            cumulativeSkipSeconds = step
+        }
+        activeIndicator = .skip(deltaSeconds: cumulativeSkipSeconds)
         skipBadgeClearTask?.cancel()
         skipBadgeClearTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(650))
+            try? await Task.sleep(for: .milliseconds(750))
             guard !Task.isCancelled else { return }
             if case .skip = activeIndicator {
                 activeIndicator = nil
             }
+            cumulativeSkipSeconds = 0
         }
     }
 
     private func handleDragChanged(_ value: DragGesture.Value, in size: CGSize) {
         if dragMode == .undecided {
+            if isInsideEdgeExclusionZone(value.startLocation, in: size) {
+                dragMode = .ignored
+                return
+            }
             let dx = abs(value.translation.width)
             let dy = abs(value.translation.height)
             if dx > dy && dx > 12 {
+                guard durationSeconds > 0 else {
+                    dragMode = .ignored
+                    return
+                }
                 dragMode = .scrub
                 scrubStartSeconds = currentTimeSeconds
                 scrubPreviewSeconds = currentTimeSeconds
@@ -136,6 +174,8 @@ public struct PlayerGestureCanvas: View {
             lastDragTranslation = value.translation
             return
         }
+
+        guard dragMode != .ignored else { return }
 
         let stepDY = value.translation.height - lastDragTranslation.height
         lastDragTranslation = value.translation
@@ -152,11 +192,11 @@ public struct PlayerGestureCanvas: View {
             activeIndicator = .volume(Double(brightnessVolumeController.currentVolume))
 
         case .scrub:
+            guard durationSeconds > 0 else { return }
             let spanSeconds = min(max(durationSeconds * 0.45, 60), 240)
             let width = max(size.width, 300)
             let delta = Double(value.translation.width / width) * spanSeconds
-            let maxDur = durationSeconds > 0 ? durationSeconds : max(scrubStartSeconds + 300, 300)
-            let target = min(max(0, scrubStartSeconds + delta), maxDur)
+            let target = min(max(0, scrubStartSeconds + delta), durationSeconds)
             scrubPreviewSeconds = target
             let bucket = Int(target / 5.0)
             if bucket != lastScrubTickBucket {
@@ -169,17 +209,26 @@ public struct PlayerGestureCanvas: View {
                 durationSeconds: durationSeconds
             )
 
-        case .undecided:
+        case .undecided, .ignored:
             break
         }
     }
 
     private func handleDragEnded() {
-        if dragMode == .scrub {
+        if dragMode == .scrub && durationSeconds > 0 {
             onScrubCommit(scrubPreviewSeconds)
         }
         dragMode = .undecided
         lastDragTranslation = .zero
+        activeIndicator = nil
+    }
+
+    private func resetInterruptedDrag() {
+        dragMode = .undecided
+        lastDragTranslation = .zero
+        if case .skip = activeIndicator {
+            return
+        }
         activeIndicator = nil
     }
 }
