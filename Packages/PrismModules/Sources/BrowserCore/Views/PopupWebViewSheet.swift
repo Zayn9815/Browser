@@ -86,11 +86,23 @@ public struct BrowserPopupSession: Identifiable {
     }
 }
 
+private struct PopupWebViewSnapshot: Sendable {
+    let host: String
+    let isSecure: Bool
+    let isLoading: Bool
+    let estimatedProgress: Double
+    let canGoBack: Bool
+}
+
 public struct PopupWebViewSheet: View {
     public let session: BrowserPopupSession
     public let onDismiss: @MainActor () -> Void
 
     @State private var hostTitle: String = "Sign In"
+    @State private var isSecure: Bool = true
+    @State private var isLoading: Bool = false
+    @State private var estimatedProgress: Double = 0
+    @State private var canGoBack: Bool = false
 
     public init(
         session: BrowserPopupSession,
@@ -102,12 +114,32 @@ public struct PopupWebViewSheet: View {
 
     public var body: some View {
         NavigationStack {
-            PopupWKWebViewHost(webView: session.webView) { host in
-                if !host.isEmpty {
-                    hostTitle = host
+            ZStack(alignment: .top) {
+                PopupWKWebViewHost(webView: session.webView) { snapshot in
+                    if !snapshot.host.isEmpty {
+                        hostTitle = snapshot.host
+                    }
+                    isSecure = snapshot.isSecure
+                    isLoading = snapshot.isLoading
+                    estimatedProgress = snapshot.estimatedProgress
+                    canGoBack = snapshot.canGoBack
+                }
+                .ignoresSafeArea(edges: .bottom)
+
+                if isLoading {
+                    GeometryReader { geo in
+                        Rectangle()
+                            .fill(Color.accentColor)
+                            .frame(
+                                width: max(12, geo.size.width * CGFloat(max(0.05, min(1.0, estimatedProgress)))),
+                                height: 2
+                            )
+                            .animation(.easeOut(duration: 0.15), value: estimatedProgress)
+                    }
+                    .frame(height: 2)
+                    .allowsHitTesting(false)
                 }
             }
-            .navigationTitle(hostTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -116,12 +148,37 @@ public struct PopupWebViewSheet: View {
                         onDismiss()
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        session.webView.reload()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
+
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: isSecure ? "lock.fill" : "exclamationmark.triangle.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(isSecure ? Color.secondary : Color.orange)
+                        Text(hostTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
                     }
+                }
+
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        session.webView.goBack()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .disabled(!canGoBack)
+                    .accessibilityLabel("Back")
+
+                    Button {
+                        if isLoading {
+                            session.webView.stopLoading()
+                        } else {
+                            session.webView.reload()
+                        }
+                    } label: {
+                        Image(systemName: isLoading ? "xmark" : "arrow.clockwise")
+                    }
+                    .accessibilityLabel(isLoading ? "Stop Loading" : "Reload")
                 }
             }
             .onDisappear {
@@ -133,10 +190,10 @@ public struct PopupWebViewSheet: View {
 
 private struct PopupWKWebViewHost: UIViewRepresentable {
     let webView: WKWebView
-    let onHostChanged: @MainActor (String) -> Void
+    let onStateChanged: @MainActor (PopupWebViewSnapshot) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onHostChanged: onHostChanged)
+        Coordinator(onStateChanged: onStateChanged)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -148,25 +205,45 @@ private struct PopupWKWebViewHost: UIViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        let onHostChanged: @MainActor (String) -> Void
-        private var urlObservation: NSKeyValueObservation?
+        let onStateChanged: @MainActor (PopupWebViewSnapshot) -> Void
+        private var observations: [NSKeyValueObservation] = []
 
-        init(onHostChanged: @escaping @MainActor (String) -> Void) {
-            self.onHostChanged = onHostChanged
+        init(onStateChanged: @escaping @MainActor (PopupWebViewSnapshot) -> Void) {
+            self.onStateChanged = onStateChanged
         }
 
         func observe(_ webView: WKWebView) {
-            if let host = webView.url?.host {
-                Task { @MainActor [weak self] in
-                    self?.onHostChanged(host)
-                }
-            }
-            urlObservation = webView.observe(\.url, options: [.new]) { [weak self] view, _ in
+            observations.removeAll()
+            emitSnapshot(from: webView)
+
+            let emit: @Sendable (WKWebView) -> Void = { [weak self] view in
                 Task { @MainActor [weak self, weak view] in
-                    guard let self, let host = view?.url?.host else { return }
-                    self.onHostChanged(host)
+                    guard let self, let view else { return }
+                    self.emitSnapshot(from: view)
                 }
             }
+
+            observations = [
+                webView.observe(\.url, options: [.new]) { view, _ in emit(view) },
+                webView.observe(\.hasOnlySecureContent, options: [.new]) { view, _ in emit(view) },
+                webView.observe(\.isLoading, options: [.new]) { view, _ in emit(view) },
+                webView.observe(\.estimatedProgress, options: [.new]) { view, _ in emit(view) },
+                webView.observe(\.canGoBack, options: [.new]) { view, _ in emit(view) },
+            ]
+        }
+
+        private func emitSnapshot(from webView: WKWebView) {
+            let url = webView.url
+            let host = url?.host ?? ""
+            let isSecure = webView.hasOnlySecureContent || (url?.scheme?.lowercased() == "https")
+            let snapshot = PopupWebViewSnapshot(
+                host: host,
+                isSecure: url == nil ? true : isSecure,
+                isLoading: webView.isLoading,
+                estimatedProgress: webView.estimatedProgress,
+                canGoBack: webView.canGoBack
+            )
+            onStateChanged(snapshot)
         }
     }
 }

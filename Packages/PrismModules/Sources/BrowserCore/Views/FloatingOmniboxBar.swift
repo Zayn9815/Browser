@@ -12,6 +12,7 @@ public struct FloatingOmniboxBar: View {
     @State private var tabSwipeHapticCounter = 0
     @State private var horizontalSwipeOffset: CGFloat = 0
     @State private var showTabQuickActions = false
+    @State private var hasClipboardString = false
 
     private let isTopMode: Bool
     private let activeDownloadCount: Int
@@ -51,7 +52,7 @@ public struct FloatingOmniboxBar: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(tokens.primaryText)
                         .padding(.horizontal, 14)
-                        .frame(height: 46)
+                        .frame(minWidth: 44, minHeight: 46)
                         .prismGlassPill(interactive: true)
                         .buttonStyle(.borderless)
                         .glassEffectID("rightChromeButton", in: omniboxNamespace)
@@ -90,6 +91,21 @@ public struct FloatingOmniboxBar: View {
             isAddressFieldFocused = expanded
             if expanded {
                 horizontalSwipeOffset = 0
+                hasClipboardString = UIPasteboard.general.hasStrings
+                if !store.omniboxText.isEmpty {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(60))
+                        guard store.isOmniboxExpanded else { return }
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.selectAll(_:)),
+                            to: nil,
+                            from: nil,
+                            for: nil
+                        )
+                    }
+                }
+            } else {
+                hasClipboardString = false
             }
         }
     }
@@ -97,36 +113,36 @@ public struct FloatingOmniboxBar: View {
     // MARK: - 1. Left Detached Circular Back Button (<)
 
     private func backCircleButton(tokens: PrismThemeTokens) -> some View {
-        Button {
-            hapticCounter += 1
-            store.goBack()
-        } label: {
-            Image(systemName: "chevron.left")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(tokens.primaryText)
-                .opacity(store.activeTab.canGoBack ? 1.0 : 0.36)
-                .prismGlassCircleButton(size: 46)
-        }
-        .buttonStyle(.borderless)
-        .disabled(!store.activeTab.canGoBack && !store.activeTab.canGoForward)
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.42).onEnded { _ in
-                if store.activeTab.canGoBack || store.activeTab.canGoForward {
-                    hapticCounter += 1
-                    store.isTabHistoryPresented = true
-                }
+        let isEnabled = store.activeTab.canGoBack || store.activeTab.canGoForward
+        return Image(systemName: "chevron.left")
+            .font(.body.weight(.semibold))
+            .foregroundStyle(tokens.primaryText)
+            .opacity(store.activeTab.canGoBack ? 1.0 : 0.36)
+            .prismGlassCircleButton(size: 46)
+            .contentShape(Circle())
+            .onTapGesture {
+                guard store.activeTab.canGoBack else { return }
+                hapticCounter += 1
+                store.goBack()
             }
-        )
-        .glassEffectID("leftBackButton", in: omniboxNamespace)
-        .accessibilityLabel("Back")
-        .accessibilityHint("Long press for tab history")
+            .onLongPressGesture(minimumDuration: 0.42) {
+                guard store.activeTab.canGoBack || store.activeTab.canGoForward else { return }
+                hapticCounter += 1
+                store.presentSheet(.tabHistory)
+            }
+            .allowsHitTesting(isEnabled)
+            .glassEffectID("leftBackButton", in: omniboxNamespace)
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("Back")
+            .accessibilityHint("Long press for tab history")
     }
 
-    // MARK: - 2. Center Detached Liquid Glass Omnibox Capsule (≡ | Domain | ↻)
+    // MARK: - 2. Center Detached Liquid Glass Omnibox Capsule (≡ | Shield | Domain | ↻)
 
     private func addressCapsule(tokens: PrismThemeTokens) -> some View {
         ZStack(alignment: .bottom) {
-            HStack(spacing: 2) {
+            HStack(spacing: 0) {
                 if store.isOmniboxExpanded {
                     Image(systemName: "magnifyingglass")
                         .font(.subheadline.weight(.semibold))
@@ -159,7 +175,7 @@ public struct FloatingOmniboxBar: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.subheadline)
                                 .foregroundStyle(tokens.secondaryText)
-                                .frame(width: 36, height: 46)
+                                .frame(width: 44, height: 46)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
@@ -169,28 +185,28 @@ public struct FloatingOmniboxBar: View {
                     Button {
                         hapticCounter += 1
                         isAddressFieldFocused = false
-                        store.isQRScannerPresented = true
+                        store.presentSheet(.qrScanner)
                     } label: {
                         Image(systemName: "qrcode.viewfinder")
                             .font(.body.weight(.semibold))
                             .foregroundStyle(tokens.primaryText)
-                            .frame(width: 40, height: 46)
+                            .frame(width: 44, height: 46)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .padding(.trailing, 4)
+                    .padding(.trailing, 2)
                     .accessibilityLabel("Scan QR Code URL")
                 } else {
                     // Leading Safari-style Three Horizontal Lines (≡) Menu Icon
                     Button {
                         hapticCounter += 1
-                        store.isBrowserMenuPresented = true
+                        store.presentSheet(.browserMenu)
                     } label: {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "line.3.horizontal")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(tokens.primaryText)
-                                .frame(width: 40, height: 46)
+                                .frame(width: 44, height: 46)
                                 .contentShape(Rectangle())
 
                             if activeDownloadCount > 0 {
@@ -198,13 +214,26 @@ public struct FloatingOmniboxBar: View {
                                     .fill(tokens.accent)
                                     .frame(width: 7, height: 7)
                                     .shadow(color: tokens.accent.opacity(0.8), radius: 3)
-                                    .offset(x: -7, y: 11)
+                                    .offset(x: -9, y: 11)
                             }
                         }
                     }
                     .buttonStyle(.borderless)
-                    .padding(.leading, 4)
                     .accessibilityLabel("Browser Menu")
+
+                    // Dedicated 44×46 Security / Shield Indicator Button (when a page is loaded)
+                    if !store.activeTab.urlString.isEmpty {
+                        Button {
+                            hapticCounter += 1
+                            store.presentSheet(.siteMenu)
+                        } label: {
+                            securityIndicatorIcon(tokens: tokens)
+                                .frame(width: 44, height: 46)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Site Security and Shield Controls")
+                    }
 
                     // Centered Domain / Start Page Search Prompt
                     Button {
@@ -215,14 +244,10 @@ public struct FloatingOmniboxBar: View {
                         }
                     } label: {
                         HStack(spacing: 5) {
-                            if store.activeTab.isIncognito {
+                            if store.activeTab.urlString.isEmpty && store.activeTab.isIncognito {
                                 Image(systemName: "eye.slash.fill")
                                     .font(.caption2.weight(.bold))
                                     .foregroundStyle(.purple)
-                            } else if !store.activeTab.urlString.isEmpty && !store.activeTab.hasOnlySecureContent {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(.orange)
                             }
 
                             Text(store.activeTab.urlString.isEmpty ? "Search or enter website" : store.activeTab.displayHost)
@@ -244,12 +269,11 @@ public struct FloatingOmniboxBar: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(tokens.primaryText)
                             .opacity(store.activeTab.urlString.isEmpty ? 0.42 : 0.95)
-                            .frame(width: 40, height: 46)
+                            .frame(width: 44, height: 46)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .disabled(store.activeTab.urlString.isEmpty && !store.activeTab.isLoading)
-                    .padding(.trailing, 4)
                     .accessibilityLabel(store.activeTab.isLoading ? "Stop Loading" : "Reload")
                 }
             }
@@ -273,14 +297,20 @@ public struct FloatingOmniboxBar: View {
         .prismGlassPill()
         .glassEffectID("addressCapsule", in: omniboxNamespace)
         .offset(x: horizontalSwipeOffset)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 16, coordinateSpace: .local)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 20, coordinateSpace: .global)
                 .onChanged { value in
                     guard !store.isOmniboxExpanded else { return }
                     let dx = value.translation.width
                     let dy = value.translation.height
                     guard abs(dx) > abs(dy) * 1.35 else { return }
-                    horizontalSwipeOffset = max(-52, min(52, dx * 0.55))
+                    let delta = dx < 0 ? 1 : -1
+                    if store.canSelectAdjacentTab(delta: delta) {
+                        horizontalSwipeOffset = max(-52, min(52, dx * 0.55))
+                    } else {
+                        // Rubber-band resistance when no adjacent tab exists in that direction
+                        horizontalSwipeOffset = max(-18, min(18, dx * 0.18))
+                    }
                 }
                 .onEnded { value in
                     guard !store.isOmniboxExpanded else {
@@ -302,38 +332,58 @@ public struct FloatingOmniboxBar: View {
         )
     }
 
+    @ViewBuilder
+    private func securityIndicatorIcon(tokens: PrismThemeTokens) -> some View {
+        if store.activeTab.isIncognito {
+            Image(systemName: "eye.slash.fill")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.purple)
+        } else if !store.activeTab.hasOnlySecureContent {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.orange)
+        } else if store.isActiveSiteAdBlockEnabled {
+            Image(systemName: "lock.shield.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tokens.accent)
+        } else {
+            Image(systemName: "lock.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tokens.secondaryText)
+        }
+    }
+
     // MARK: - 3. Right Detached Circular Tabs Button (square.on.square)
 
     private func tabsCircleButton(tokens: PrismThemeTokens) -> some View {
-        Button {
-            hapticCounter += 1
-            store.isTabGridPresented = true
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "square.on.square")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(tokens.primaryText)
-                    .prismGlassCircleButton(size: 46)
+        ZStack(alignment: .topTrailing) {
+            Image(systemName: "square.on.square")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(tokens.primaryText)
+                .prismGlassCircleButton(size: 46)
 
-                if store.tabs.count > 1 {
-                    Text("\(min(store.tabs.count, 99))")
-                        .font(.system(size: 9, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(tokens.accentText)
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1.5)
-                        .background(tokens.accent, in: Capsule())
-                        .offset(x: 2, y: -2)
-                }
+            if store.tabs.count > 1 {
+                Text("\(min(store.tabs.count, 99))")
+                    .font(.system(size: 9, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(tokens.accentText)
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1.5)
+                    .background(tokens.accent, in: Capsule())
+                    .offset(x: 2, y: -2)
             }
         }
-        .buttonStyle(.borderless)
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.42).onEnded { _ in
-                hapticCounter += 1
-                showTabQuickActions = true
-            }
-        )
+        .contentShape(Circle())
+        .onTapGesture {
+            hapticCounter += 1
+            store.isTabGridPresented = true
+        }
+        .onLongPressGesture(minimumDuration: 0.42) {
+            hapticCounter += 1
+            showTabQuickActions = true
+        }
         .glassEffectID("rightChromeButton", in: omniboxNamespace)
+        .accessibilityElement()
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel("Tabs (\(store.tabs.count))")
         .accessibilityHint("Long press for quick tab actions")
     }
@@ -344,18 +394,22 @@ public struct FloatingOmniboxBar: View {
         ScrollView(.horizontal, showsIndicators: false) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
-                    if let pasteString = UIPasteboard.general.string,
-                       !pasteString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if hasClipboardString {
                         Button {
                             hapticCounter += 1
-                            store.navigate(toInput: pasteString)
+                            if let pasteString = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !pasteString.isEmpty {
+                                isAddressFieldFocused = false
+                                store.navigate(toInput: pasteString)
+                            }
                         } label: {
                             Label("Paste & Go", systemImage: "doc.on.clipboard")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(tokens.accentText)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
+                                .padding(.horizontal, 14)
+                                .frame(minWidth: 44, minHeight: 44)
                                 .prismGlassPill(prominent: true, interactive: true)
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.borderless)
                     }
@@ -369,9 +423,10 @@ public struct FloatingOmniboxBar: View {
                             Text(engine.displayName)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(isSelected ? tokens.accentText : tokens.primaryText)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
+                                .padding(.horizontal, 14)
+                                .frame(minWidth: 44, minHeight: 44)
                                 .prismGlassPill(prominent: isSelected, interactive: true)
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.borderless)
                     }

@@ -1,8 +1,10 @@
+import PrismCore
 import SwiftUI
 import UIKit
 import WebKit
 
 public struct GoogleSignInSheet: View {
+    @Environment(PrismThemeEngine.self) private var themeEngine
     @Environment(\.dismiss) private var dismiss
 
     private let accountManager: GoogleAccountManager
@@ -38,7 +40,7 @@ public struct GoogleSignInSheet: View {
             VStack(spacing: 0) {
                 if isLoading {
                     ProgressView(value: max(0.08, estimatedProgress))
-                        .tint(PrismBrandPalette.crimsonAccent)
+                        .tint(themeEngine.tokens.accent)
                 }
 
                 GoogleAuthWebView(
