@@ -58,6 +58,10 @@ public final class TrackerShieldMonitor: TrackerTelemetryReceiver {
         if let script = Self.makeTelemetryUserScript() {
             userContentController.addUserScript(script)
         }
+        userContentController.removeScriptMessageHandler(
+            forName: Self.messageHandlerName,
+            contentWorld: .defaultClient
+        )
         let handler = WeakTrackerMessageHandler(tabID: tabID, receiver: self)
         userContentController.add(handler, contentWorld: .defaultClient, name: Self.messageHandlerName)
     }
