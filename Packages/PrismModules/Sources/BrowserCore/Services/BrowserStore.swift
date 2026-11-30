@@ -274,6 +274,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
             interceptor?.attach(to: controller, tabID: tabID)
         }
         pool.extensionCoordinator = self.extensionCoordinator
+        pool.activeTabGrants = self.activeTabGrants
         self.webViewPool = pool
         self.findInPageService = FindInPageService()
         self.authService = authService
@@ -303,6 +304,20 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
             self.activeTabID = initial.id
         }
         self.extensionCoordinator.setTabHost(self)
+        self.extensionCoordinator.onExtensionsDidChange = { [weak self] shouldReloadActiveTab in
+            self?.rebuildExtensionsOnAllLiveTabs(reloadActive: shouldReloadActiveTab)
+        }
+        self.extensionCoordinator.onStorageChangedBroadcast = { [weak self] extensionID, area, changesJSON in
+            self?.webViewPool.broadcastExtensionStorageChanged(
+                extensionID: extensionID,
+                area: area,
+                changesJSON: changesJSON
+            )
+        }
+        // Load installed extensions from disk immediately at startup so live tabs receive them right away
+        Task { @MainActor [weak self] in
+            await self?.extensionCoordinator.loadExtensions()
+        }
     }
 
     public var currentSettingsSnapshot: BrowserSettingsSnapshot {
@@ -1374,6 +1389,25 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
         activeTabGrants.revokeAll(forTabIDs: incognitoTabs.map(\.id))
     }
 
+    public func rebuildExtensionsOnAllLiveTabs(reloadActive: Bool = false) {
+        for tab in tabs where webViewPool.existingWebView(for: tab.id) != nil {
+            webViewPool.rebuildUserScripts(
+                for: tab.id,
+                url: tab.currentURL,
+                isIncognito: tab.isIncognito,
+                activeTabGrants: activeTabGrants,
+                isDeveloperMode: settings.developerModeEnabled
+            )
+        }
+        if reloadActive,
+           let activeURL = activeTab.currentURL,
+           let scheme = activeURL.scheme?.lowercased(),
+           scheme == "http" || scheme == "https",
+           let activeWV = webViewPool.existingWebView(for: activeTabID) {
+            activeWV.reload()
+        }
+    }
+
     public func syncUnpackedExtensionsIfNeeded() async {
         guard settings.developerModeEnabled else { return }
         await extensionCoordinator.syncUnpackedExtensions()
@@ -1496,7 +1530,9 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
               let wv = webViewPool.existingWebView(for: target.id) else {
             return nil
         }
-        let world = WKContentWorld.world(name: worldName)
+        let world: WKContentWorld = (worldName == "MAIN" || worldName == "page")
+            ? .page
+            : WKContentWorld.world(name: worldName)
         return try await wv.callAsyncJavaScript(
             "return (function() { \(code) })();",
             arguments: [:],
