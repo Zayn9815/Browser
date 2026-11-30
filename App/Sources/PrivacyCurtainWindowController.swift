@@ -60,9 +60,10 @@ public final class PrivacyCurtainWindowController {
             object: nil,
             queue: .main
         ) { [weak self] notification in
+            let disconnectedObjectID = (notification.object as AnyObject?).map(ObjectIdentifier.init)
             MainActor.assumeIsolated {
-                guard let self, let disconnectedScene = notification.object as? UIWindowScene else { return }
-                if self.curtainWindow?.windowScene === disconnectedScene {
+                guard let self, let disconnectedObjectID, let currentScene = self.curtainWindow?.windowScene else { return }
+                if ObjectIdentifier(currentScene) == disconnectedObjectID {
                     self.tearDownCurtainWindow()
                 }
             }
