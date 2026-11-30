@@ -100,9 +100,9 @@ public struct PrismPlayerCanvasView: View {
     private let initialStartSeconds: Double
     private let initialPlaybackRate: Float
     private let autoLockLandscape: Bool
-    private let onHUDChromeStateChanged: (Bool, Bool) -> Void
-    private let onDismiss: () -> Void
-    private let onRequestDownload: ((PlayableSource) -> Void)?
+    private let onHUDChromeStateChanged: @MainActor (Bool, Bool) -> Void
+    private let onDismiss: @MainActor () -> Void
+    private let onRequestDownload: (@MainActor (PlayableSource) -> Void)?
 
     @State private var avEngine: NativeAVPlayerEngine
     @State private var mpvEngine: MPVUniversalEngine
@@ -135,9 +135,9 @@ public struct PrismPlayerCanvasView: View {
         initialStartSeconds: Double = 0,
         initialPlaybackRate: Float = 1.0,
         autoLockLandscape: Bool = false,
-        onHUDChromeStateChanged: @escaping (Bool, Bool) -> Void,
-        onDismiss: @escaping () -> Void,
-        onRequestDownload: ((PlayableSource) -> Void)? = nil
+        onHUDChromeStateChanged: @escaping @MainActor (Bool, Bool) -> Void,
+        onDismiss: @escaping @MainActor () -> Void,
+        onRequestDownload: (@MainActor (PlayableSource) -> Void)? = nil
     ) {
         self.source = source
         self.initialStartSeconds = initialStartSeconds

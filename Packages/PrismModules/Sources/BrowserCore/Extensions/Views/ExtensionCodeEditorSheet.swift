@@ -1,3 +1,4 @@
+import ExtensionEngine
 import PrismCore
 import SwiftUI
 import UIKit
@@ -20,20 +21,55 @@ public struct ExtensionCodeEditorSheet: View {
 
     private let syncService: UnpackedExtensionSyncService
     private let validator: ManifestValidator
-    private let onSaveAndHotReload: (UnpackedExtensionRecord) async -> ExtensionHotReloadResult?
+    private let onSaveAndHotReload: @MainActor (UnpackedExtensionRecord) async -> ExtensionHotReloadResult?
 
     public init(
         extensionRecord: UnpackedExtensionRecord,
         initialFile: String = "manifest.json",
         syncService: UnpackedExtensionSyncService = .shared,
         validator: ManifestValidator = .shared,
-        onSaveAndHotReload: @escaping (UnpackedExtensionRecord) async -> ExtensionHotReloadResult?
+        onSaveAndHotReload: @escaping @MainActor (UnpackedExtensionRecord) async -> ExtensionHotReloadResult?
     ) {
         _extensionRecord = State(initialValue: extensionRecord)
         _selectedFile = State(initialValue: initialFile)
         self.syncService = syncService
         self.validator = validator
         self.onSaveAndHotReload = onSaveAndHotReload
+    }
+
+    public init(
+        coordinator: ExtensionRuntimeCoordinator,
+        extensionID: String,
+        initialFile: String = "manifest.json",
+        syncService: UnpackedExtensionSyncService = .shared,
+        validator: ManifestValidator = .shared
+    ) {
+        let installed = coordinator.installedExtensions.first(where: { $0.id == extensionID })
+        let mirrorName = installed.map { URL(fileURLWithPath: $0.rootDirectoryPath).lastPathComponent } ?? extensionID
+        let record = UnpackedExtensionRecord(
+            id: extensionID,
+            name: installed?.name ?? extensionID,
+            version: installed?.version ?? "1.0.0",
+            description: installed?.description ?? "",
+            isEnabled: installed?.isEnabled ?? true,
+            source: installed?.isUnpackedDev == true ? .unpackedBookmark : .localArchive,
+            mirrorDirectoryName: mirrorName
+        )
+        self.init(
+            extensionRecord: record,
+            initialFile: initialFile,
+            syncService: syncService,
+            validator: validator,
+            onSaveAndHotReload: { updatedRecord in
+                var mutableRecord = updatedRecord
+                let result = await ExtensionHotReloader.shared.hotReload(
+                    extensionRecord: &mutableRecord,
+                    liveWebViews: []
+                )
+                await coordinator.loadExtensions()
+                return result
+            }
+        )
     }
 
     public var body: some View {

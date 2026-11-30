@@ -8,6 +8,7 @@ public final class ExtensionRuntimeCoordinator {
     public static let shared = ExtensionRuntimeCoordinator()
 
     public private(set) var installedExtensions: [InstalledExtension] = []
+    public var extensions: [InstalledExtension] { installedExtensions }
     public private(set) var lastErrorMessage: String?
 
     public let registryStore: ExtensionRegistryStore
@@ -68,6 +69,11 @@ public final class ExtensionRuntimeCoordinator {
     }
 
     @discardableResult
+    public func install(from url: URL) async throws -> InstalledExtension {
+        try await installPackage(at: url)
+    }
+
+    @discardableResult
     public func installPackage(at url: URL) async throws -> InstalledExtension {
         var record = try await installer.installPackage(at: url)
         if record.kind == .webExtension, let manifest = record.manifest {
@@ -105,6 +111,138 @@ public final class ExtensionRuntimeCoordinator {
         }
         installedExtensions = try await registryStore.loadAll()
         reapplyToAllControllers()
+    }
+
+    public func setEnabled(_ enabled: Bool, for extensionID: String) {
+        if let idx = installedExtensions.firstIndex(where: { $0.id == extensionID }) {
+            installedExtensions[idx].isEnabled = enabled
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.setEnabled(enabled, extensionID: extensionID)
+            } catch {
+                self.lastErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func setAllowInIncognito(_ allow: Bool, for extensionID: String) {
+        guard let idx = installedExtensions.firstIndex(where: { $0.id == extensionID }) else { return }
+        installedExtensions[idx].allowInIncognito = allow
+        installedExtensions[idx].updatedAt = Date()
+        let updated = installedExtensions[idx]
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await self.registryStore.upsert(updated)
+            self.reapplyToAllControllers()
+        }
+    }
+
+    public func setHostAccessMode(_ mode: HostAccessMode, for extensionID: String) {
+        guard let idx = installedExtensions.firstIndex(where: { $0.id == extensionID }) else { return }
+        installedExtensions[idx].hostAccessMode = mode
+        installedExtensions[idx].updatedAt = Date()
+        let updated = installedExtensions[idx]
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await self.registryStore.upsert(updated)
+            self.reapplyToAllControllers()
+        }
+    }
+
+    public func activeExtensions(
+        for tabID: UUID,
+        url: URL,
+        isIncognito: Bool,
+        activeTabGrants: ActiveTabGrantStore
+    ) -> [InstalledExtension] {
+        installedExtensions.filter { ext in
+            guard ext.isEnabled else { return false }
+            let gate = ExtensionInjectionGate.evaluate(
+                url: url,
+                isIncognito: isIncognito,
+                allowInIncognito: ext.allowInIncognito
+            )
+            guard gate.isAllowed else { return false }
+            let activeGrant = activeTabGrants.hasGrant(extensionID: ext.id, tabID: tabID, url: url)
+            let perm = HostPermissionEvaluator.evaluate(
+                url: url,
+                hostAccessMode: ext.hostAccessMode,
+                matchPatterns: ext.matchPatterns,
+                activeTabGranted: activeGrant
+            )
+            return perm.isAllowed
+        }
+    }
+
+    public func syncUnpackedExtensions() async {
+        await loadExtensions()
+    }
+
+    public func applyUserScripts(
+        to controller: WKUserContentController,
+        tabID: UUID,
+        url: URL?,
+        isIncognito: Bool,
+        activeTabGrants: ActiveTabGrantStore,
+        isDeveloperMode: Bool
+    ) {
+        let key = ObjectIdentifier(controller)
+        attachedControllers[key] = WeakControllerRef(controller: controller)
+        let bridgeTemplate = Self.loadBundledScript(named: "PrismWebExtBridge")
+        let styleInjectorTemplate = Self.loadBundledScript(named: "PrismUserStyleInjector")
+
+        for ext in installedExtensions where ext.isEnabled {
+            if ext.isUnpackedDev && !isDeveloperMode {
+                continue
+            }
+            if isIncognito && !ext.allowInIncognito {
+                continue
+            }
+            if let url {
+                let gate = ExtensionInjectionGate.evaluate(
+                    url: url,
+                    isIncognito: isIncognito,
+                    allowInIncognito: ext.allowInIncognito
+                )
+                guard gate.isAllowed else { continue }
+                let activeGrant = activeTabGrants.hasGrant(extensionID: ext.id, tabID: tabID, url: url)
+                let perm = HostPermissionEvaluator.evaluate(
+                    url: url,
+                    hostAccessMode: ext.hostAccessMode,
+                    matchPatterns: ext.matchPatterns,
+                    activeTabGranted: activeGrant
+                )
+                guard perm.isAllowed else { continue }
+            }
+
+            let world = Self.contentWorld(for: ext.id)
+            controller.removeScriptMessageHandler(forName: ExtensionMessageBus.handlerName, contentWorld: world)
+            controller.addScriptMessageHandler(replyHandler, contentWorld: world, name: ExtensionMessageBus.handlerName)
+
+            if let list = compiledDNRLists[ext.id] {
+                controller.add(list)
+            }
+
+            switch ext.kind {
+            case .webExtension:
+                injectWebExtension(ext, into: controller, world: world, bridgeTemplate: bridgeTemplate, styleInjectorTemplate: styleInjectorTemplate)
+            case .userScript:
+                injectUserScript(ext, into: controller, world: world, bridgeTemplate: bridgeTemplate)
+            case .userStyle:
+                injectUserStyle(ext, into: controller, world: world, styleInjectorTemplate: styleInjectorTemplate)
+            }
+        }
+    }
+
+    public func removeAllScriptMessageHandlers(from controller: WKUserContentController) {
+        let key = ObjectIdentifier(controller)
+        attachedControllers.removeValue(forKey: key)
+        for ext in installedExtensions {
+            let world = Self.contentWorld(for: ext.id)
+            controller.removeScriptMessageHandler(forName: ExtensionMessageBus.handlerName, contentWorld: world)
+        }
     }
 
     public func uninstall(extensionID: String) async throws {
