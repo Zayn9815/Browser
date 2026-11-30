@@ -124,6 +124,17 @@ public final class StartPageShortcutStore {
         persist()
     }
 
+    public func moveShortcut(from sourceID: UUID, to destinationID: UUID) {
+        guard sourceID != destinationID,
+              let sourceIdx = shortcuts.firstIndex(where: { $0.id == sourceID }),
+              let destIdx = shortcuts.firstIndex(where: { $0.id == destinationID }) else {
+            return
+        }
+        let item = shortcuts.remove(at: sourceIdx)
+        shortcuts.insert(item, at: destIdx)
+        persist()
+    }
+
     public func resetToDefaults() {
         shortcuts = StartPageShortcut.defaultShortcuts
         persist()

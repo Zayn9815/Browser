@@ -33,6 +33,10 @@ public struct BrowserMenuSheet: View {
         self.onOpenSettings = onOpenSettings
     }
 
+    private var hasLoadedPage: Bool {
+        store.activeTab.currentURL != nil
+    }
+
     public var body: some View {
         let tokens = themeEngine.tokens
         NavigationStack {
@@ -46,7 +50,6 @@ public struct BrowserMenuSheet: View {
                             badgeCount: downloadStore.activeCount,
                             tokens: tokens
                         ) {
-                            dismiss()
                             onOpenDownloads()
                         }
 
@@ -55,7 +58,6 @@ public struct BrowserMenuSheet: View {
                             icon: "lock.doc.fill",
                             tokens: tokens
                         ) {
-                            dismiss()
                             onOpenVault()
                         }
 
@@ -64,8 +66,7 @@ public struct BrowserMenuSheet: View {
                             icon: "books.vertical.fill",
                             tokens: tokens
                         ) {
-                            dismiss()
-                            store.isBookmarksHistoryPresented = true
+                            store.presentSheet(.bookmarksHistory)
                         }
 
                         navTile(
@@ -73,7 +74,6 @@ public struct BrowserMenuSheet: View {
                             icon: "gearshape.fill",
                             tokens: tokens
                         ) {
-                            dismiss()
                             onOpenSettings()
                         }
 
@@ -101,8 +101,7 @@ public struct BrowserMenuSheet: View {
                             icon: "qrcode.viewfinder",
                             tokens: tokens
                         ) {
-                            dismiss()
-                            store.isQRScannerPresented = true
+                            store.presentSheet(.qrScanner)
                         }
 
                         navTile(
@@ -120,8 +119,8 @@ public struct BrowserMenuSheet: View {
                 .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                 .listRowBackground(Color.clear)
 
-                // 2. Navigation, Shield & yt-dlp Media Extraction
-                Section("Quick Tools") {
+                // 2. Navigation, Shield & Page Tools
+                Section("Page Tools") {
                     if store.activeTab.canGoForward {
                         Button {
                             dismiss()
@@ -132,8 +131,7 @@ public struct BrowserMenuSheet: View {
                     }
 
                     Button {
-                        dismiss()
-                        store.isSiteMenuPresented = true
+                        store.presentSheet(.siteMenu)
                     } label: {
                         HStack {
                             Label("Shield & Site Controls", systemImage: "shield.lefthalf.filled")
@@ -168,50 +166,7 @@ public struct BrowserMenuSheet: View {
                     } label: {
                         Label("Translate Page", systemImage: "translate")
                     }
-                }
-                .prismGlassListRow()
-
-                // 3. Page Controls & Reading
-                Section("Page Controls & Reading") {
-                    Stepper(
-                        value: Binding(
-                            get: { store.settings.defaultPageZoom },
-                            set: { store.setDefaultPageZoom($0) }
-                        ),
-                        in: 0.75...1.50,
-                        step: 0.05
-                    ) {
-                        HStack {
-                            Label("Page Zoom", systemImage: "textformat.size")
-                            Spacer()
-                            Text("\(Int((store.settings.defaultPageZoom * 100).rounded()))%")
-                                .foregroundStyle(tokens.secondaryText)
-                                .monospacedDigit()
-                        }
-                    }
-
-                    Toggle(
-                        "Dark Mode on This Site",
-                        isOn: Binding(
-                            get: { store.isActiveTabDarkModeEnabled },
-                            set: { _ in store.toggleActiveSiteDarkMode() }
-                        )
-                    )
-
-                    Toggle(
-                        "Request Desktop Site",
-                        isOn: Binding(
-                            get: { store.activeTab.preferDesktopUserAgent },
-                            set: { _ in store.toggleActiveTabDesktopUserAgent() }
-                        )
-                    )
-
-                    Button {
-                        dismiss()
-                        store.navigateToHomepage()
-                    } label: {
-                        Label("Go to Start Page / Home", systemImage: "house")
-                    }
+                    .disabled(!hasLoadedPage)
 
                     Button {
                         dismiss()
@@ -219,20 +174,32 @@ public struct BrowserMenuSheet: View {
                     } label: {
                         Label("Open Reader Mode", systemImage: "doc.plaintext")
                     }
+                    .disabled(!hasLoadedPage)
 
                     Button {
                         dismiss()
-                        store.findInPageService.isPresented = true
-                        store.findInPageService.presentNativeFindNavigator(
-                            in: store.webViewPool.existingWebView(for: store.activeTabID)
-                        )
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(250))
+                            store.findInPageService.presentNativeFindNavigator(
+                                in: store.webViewPool.existingWebView(for: store.activeTabID)
+                            )
+                        }
                     } label: {
                         Label("Find in Page", systemImage: "magnifyingglass")
                     }
+                    .disabled(!hasLoadedPage)
+
+                    Button {
+                        dismiss()
+                        store.navigateToHomepage()
+                    } label: {
+                        Label("Go to Start Page / Home", systemImage: "house")
+                    }
+                    .disabled(!hasLoadedPage && store.settings.homepageURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .prismGlassListRow()
 
-                // 4. Bookmarks, Offline Export & Share
+                // 3. Bookmarks, Offline Export & Share
                 Section("Bookmarks & Export") {
                     Button {
                         store.bookmarkActivePage()
@@ -240,6 +207,7 @@ public struct BrowserMenuSheet: View {
                     } label: {
                         Label("Add Bookmark", systemImage: "bookmark.fill")
                     }
+                    .disabled(!hasLoadedPage)
 
                     Button {
                         dismiss()
@@ -247,6 +215,7 @@ public struct BrowserMenuSheet: View {
                     } label: {
                         Label("Save Offline (.webarchive) to Vault", systemImage: "square.and.arrow.down.on.square")
                     }
+                    .disabled(!hasLoadedPage)
 
                     if let url = store.activeTab.currentURL {
                         ShareLink(item: url) {
@@ -268,7 +237,7 @@ public struct BrowserMenuSheet: View {
             }
         }
         .prismThemedSheetChrome()
-        .presentationDetents([.large, .medium])
+        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 

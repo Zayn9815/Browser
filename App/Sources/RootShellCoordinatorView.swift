@@ -74,6 +74,11 @@ public struct RootShellCoordinatorView: View {
                             } else {
                                 triggerMediaDownload(item: detected, selectedVariant: nil)
                             }
+                        },
+                        onDismiss: {
+                            withAnimation(.snappy) {
+                                browserStore.mediaInterceptor.dismissCandidate(detected, for: browserStore.activeTabID)
+                            }
                         }
                     )
                     .padding(.bottom, 6)

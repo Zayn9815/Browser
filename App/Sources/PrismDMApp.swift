@@ -69,6 +69,7 @@ public struct PrismDMApp: App {
                     )
                 }
             }
+            .environment(themeEngine)
             .tint(tokens.accent)
             .preferredColorScheme(tokens.preferredColorScheme)
             .onAppear {
@@ -100,7 +101,7 @@ public struct PrismDMApp: App {
 private struct StorageRecoveryFallbackView: View {
     let errorMessage: String
     let onRetryRecovery: () -> Void
-    @State private var themeEngine = PrismThemeEngine.shared
+    @Environment(PrismThemeEngine.self) private var themeEngine
 
     var body: some View {
         let tokens = themeEngine.tokens
@@ -117,12 +118,12 @@ private struct StorageRecoveryFallbackView: View {
 
                 Text("PrismDM could not open its local database after quarantining the previous store. Your media files in Documents/Vault and PrivateVault remain untouched.")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(tokens.secondaryText)
                     .multilineTextAlignment(.center)
 
                 Text(errorMessage)
                     .font(.caption.monospaced())
-                    .foregroundStyle(.red)
+                    .foregroundStyle(tokens.destructive)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 8)
 
