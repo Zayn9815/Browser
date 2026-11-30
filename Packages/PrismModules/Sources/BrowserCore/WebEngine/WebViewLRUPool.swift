@@ -6,12 +6,58 @@ import WebKit
 
 @MainActor
 public final class WebViewLRUPool {
+    private struct TabRuntimeFlags {
+        var darkModeEnabled: Bool
+        var mediaInterceptionEnabled: Bool
+        var youTubeAdShieldEnabled: Bool
+    }
+
+    private static let flagsScriptMarker = "// __prism_runtime_flags__"
+
+    private static let cachedYouTubeAdShieldScript: WKUserScript? = {
+        guard let source = AdBlockRuleCompiler.loadYouTubeAdShieldScript() else { return nil }
+        return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    }()
+
+    private static let cachedDarkModeScript: WKUserScript? = {
+        guard let url = Bundle.module.url(forResource: "DarkModeInjector.user", withExtension: "js"),
+              let source = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    }()
+
+    private static let cachedReadabilityScript: WKUserScript? = {
+        guard let url = Bundle.module.url(forResource: "Readability", withExtension: "js"),
+              let source = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
+    }()
+
+    private static let cachedReaderExtractorScript: WKUserScript? = {
+        guard let url = Bundle.module.url(forResource: "ReaderExtractor.user", withExtension: "js"),
+              let source = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
+    }()
+
+    private static let cachedDOMTranslatorScript: WKUserScript? = {
+        guard let url = Bundle.module.url(forResource: "DOMTranslator.user", withExtension: "js"),
+              let source = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
+    }()
+
+    private static let cachedBundleUserScripts: [WKUserScript] = [
+        cachedYouTubeAdShieldScript,
+        cachedDarkModeScript,
+        cachedReadabilityScript,
+        cachedReaderExtractorScript,
+        cachedDOMTranslatorScript,
+    ].compactMap { $0 }
+
     public private(set) var maxLiveWebViews: Int
     public var configureAdditionalScripts: ((WKUserContentController, UUID) -> Void)?
     public private(set) var currentTopContentInset: CGFloat = 0
 
     private var liveWebViews: [UUID: WKWebView] = [:]
     private var coordinators: [UUID: WebViewNavigationCoordinator] = [:]
+    private var tabFlags: [UUID: TabRuntimeFlags] = [:]
     private var accessOrder: [UUID] = []
 
     /// Ephemeral RAM-only caches for Incognito tabs (purged immediately on Private Vault lock)
@@ -80,7 +126,8 @@ public final class WebViewLRUPool {
         globalDarkMode: Bool,
         allowlistedHosts: Set<String>,
         settings: BrowserSettingsSnapshot = BrowserSettingsSnapshot(),
-        delegate: any WebViewNavigationEventDelegate
+        delegate: any WebViewNavigationEventDelegate,
+        autoLoadInitialURL: Bool = true
     ) -> WKWebView {
         if let existing = liveWebViews[tab.id] {
             touchLRU(tab.id)
@@ -93,10 +140,17 @@ public final class WebViewLRUPool {
         }
 
         let initialDarkMode = tab.darkModeOverride ?? globalDarkMode
+        let flags = TabRuntimeFlags(
+            darkModeEnabled: initialDarkMode,
+            mediaInterceptionEnabled: settings.mediaInterceptionEnabled,
+            youTubeAdShieldEnabled: settings.youTubeAdShieldEnabled
+        )
+        tabFlags[tab.id] = flags
+
         let config = makeConfiguration(
             tabID: tab.id,
             isIncognito: tab.isIncognito,
-            initialDarkMode: initialDarkMode,
+            flags: flags,
             settings: settings
         )
 
@@ -145,10 +199,10 @@ public final class WebViewLRUPool {
             )
         }
 
-        // Restore serialized interactionState if hibernated previously, else load current URL
+        // Restore serialized interactionState if hibernated previously, else load current URL when requested
         if let stateData = loadInteractionState(for: tab.id, isIncognito: tab.isIncognito) {
             webView.interactionState = stateData
-        } else if let url = tab.currentURL {
+        } else if autoLoadInitialURL, let url = tab.currentURL {
             webView.load(URLRequest(url: url))
         }
 
@@ -175,9 +229,7 @@ public final class WebViewLRUPool {
             return loadSnapshotImage(for: tabID, isIncognito: isIncognito)
         }
         let resized = downscaleSnapshot(image, targetSize: CGSize(width: 360, height: 640))
-        if let jpeg = resized.jpegData(compressionQuality: 0.72) {
-            saveSnapshotData(jpeg, for: tabID, isIncognito: isIncognito)
-        }
+        saveSnapshotImage(resized, compressionQuality: 0.72, for: tabID, isIncognito: isIncognito)
         return resized
     }
 
@@ -192,34 +244,34 @@ public final class WebViewLRUPool {
     }
 
     /// Hibernates a tab synchronously (persisting `interactionState`) and tears down its `WKWebView` cleanly.
-    public func evict(tabID: UUID, isIncognito: Bool) {
+    public func evict(tabID: UUID, isIncognito: Bool, skipSnapshot: Bool = false) {
         guard let webView = liveWebViews.removeValue(forKey: tabID) else { return }
-        coordinators.removeValue(forKey: tabID)
+        coordinators.removeValue(forKey: tabID)?.cancelPendingDialogs()
+        tabFlags.removeValue(forKey: tabID)
         accessOrder.removeAll { $0 == tabID }
 
         if let stateData = webView.interactionState as? Data {
             saveInteractionState(stateData, for: tabID, isIncognito: isIncognito)
         }
 
-        // Capture best-effort off-thread snapshot if view has bounds before tearing down
-        if webView.bounds.width > 10, webView.bounds.height > 10 {
+        // Capture best-effort snapshot before tearing down unless skipped under memory pressure
+        if !skipSnapshot, webView.bounds.width > 10, webView.bounds.height > 10 {
             let renderer = UIGraphicsImageRenderer(size: CGSize(width: 360, height: 640))
             let img = renderer.image { _ in
                 webView.drawHierarchy(in: CGRect(x: 0, y: 0, width: 360, height: 640), afterScreenUpdates: false)
             }
-            if let jpeg = img.jpegData(compressionQuality: 0.68) {
-                saveSnapshotData(jpeg, for: tabID, isIncognito: isIncognito)
-            }
+            saveSnapshotImage(img, compressionQuality: 0.68, for: tabID, isIncognito: isIncognito)
         }
 
         teardownWebView(webView)
     }
 
     public func closeTab(tabID: UUID, isIncognito: Bool) {
+        coordinators.removeValue(forKey: tabID)?.cancelPendingDialogs()
+        tabFlags.removeValue(forKey: tabID)
         if let webView = liveWebViews.removeValue(forKey: tabID) {
             teardownWebView(webView)
         }
-        coordinators.removeValue(forKey: tabID)
         accessOrder.removeAll { $0 == tabID }
         trackerMonitor.removeTab(tabID)
 
@@ -227,18 +279,24 @@ public final class WebViewLRUPool {
             incognitoInteractionStates.removeValue(forKey: tabID)
             incognitoSnapshots.removeValue(forKey: tabID)
         } else {
-            try? FileManager.default.removeItem(at: stateURL(for: tabID))
-            try? FileManager.default.removeItem(at: snapshotURL(for: tabID))
+            let stateFile = stateURL(for: tabID)
+            let snapshotFile = snapshotURL(for: tabID)
+            Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: stateFile)
+                try? FileManager.default.removeItem(at: snapshotFile)
+            }
         }
     }
 
     public func purgeIncognitoCaches(incognitoTabIDs: [UUID]) {
         for id in incognitoTabIDs {
+            coordinators.removeValue(forKey: id)?.cancelPendingDialogs()
+            tabFlags.removeValue(forKey: id)
             if let webView = liveWebViews.removeValue(forKey: id) {
                 teardownWebView(webView)
             }
-            coordinators.removeValue(forKey: id)
             accessOrder.removeAll { $0 == id }
+            trackerMonitor.removeTab(id)
         }
         incognitoInteractionStates.removeAll()
         incognitoSnapshots.removeAll()
@@ -257,6 +315,10 @@ public final class WebViewLRUPool {
 
     public func applyDarkMode(_ enabled: Bool, to tabID: UUID) {
         guard let webView = liveWebViews[tabID] else { return }
+        if tabFlags[tabID] != nil {
+            tabFlags[tabID]?.darkModeEnabled = enabled
+            rebuildFlagsScript(for: tabID, on: webView)
+        }
         let canvasColor: UIColor = enabled
             ? UIColor(red: 14.0 / 255.0, green: 14.0 / 255.0, blue: 20.0 / 255.0, alpha: 1.0)
             : .white
@@ -290,7 +352,11 @@ public final class WebViewLRUPool {
 
     public func applyMediaInterceptionEnabled(_ enabled: Bool) {
         let js = "window.__prismMediaInterceptionEnabled = \(enabled ? "true" : "false");"
-        for webView in liveWebViews.values {
+        for (tabID, webView) in liveWebViews {
+            if tabFlags[tabID] != nil {
+                tabFlags[tabID]?.mediaInterceptionEnabled = enabled
+                rebuildFlagsScript(for: tabID, on: webView)
+            }
             webView.evaluateJavaScript(js, in: nil, in: .page) { _ in }
         }
     }
@@ -304,8 +370,12 @@ public final class WebViewLRUPool {
     }
 
     public func applyYouTubeAdShieldEnabled(_ enabled: Bool) {
-        let js = "window.__prismYouTubeAdShieldEnabled = \(enabled ? "true" : "false");"
-        for webView in liveWebViews.values {
+        let js = "window.__prismYouTubeAdShieldEnabled = \(enabled ? "true" : "false"); if (window.__prismSyncYouTubeAdShield) { window.__prismSyncYouTubeAdShield(); }"
+        for (tabID, webView) in liveWebViews {
+            if tabFlags[tabID] != nil {
+                tabFlags[tabID]?.youTubeAdShieldEnabled = enabled
+                rebuildFlagsScript(for: tabID, on: webView)
+            }
             webView.evaluateJavaScript(js, in: nil, in: .page) { _ in }
         }
     }
@@ -314,25 +384,29 @@ public final class WebViewLRUPool {
         to tabID: UUID,
         siteHost: String?,
         allowlistedHosts: Set<String>,
-        enabledSourceLists: Set<String> = ["easylist", "easyprivacy", "youtube_ads"]
-    ) {
+        enabledSourceLists: Set<String> = ["easylist", "easyprivacy"],
+        reloadAfter: Bool = false
+    ) async {
         guard let webView = liveWebViews[tabID] else { return }
-        Task { @MainActor [weak self, weak webView] in
-            guard let self, let webView else { return }
-            await self.adBlockCompiler.apply(
-                to: webView.configuration.userContentController,
-                siteHost: siteHost,
-                allowlistedHosts: allowlistedHosts,
-                enabledSourceLists: enabledSourceLists
-            )
+        await adBlockCompiler.apply(
+            to: webView.configuration.userContentController,
+            siteHost: siteHost,
+            allowlistedHosts: allowlistedHosts,
+            enabledSourceLists: enabledSourceLists
+        )
+        if reloadAfter, liveWebViews[tabID] === webView {
+            webView.reload()
         }
     }
 
     public func clearDiskSnapshotsAndStates() {
-        for dir in [statesDirectory, snapshotsDirectory] {
-            if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-                for file in files {
-                    try? FileManager.default.removeItem(at: file)
+        let dirs = [statesDirectory, snapshotsDirectory]
+        Task.detached(priority: .utility) {
+            for dir in dirs {
+                if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                    for file in files {
+                        try? FileManager.default.removeItem(at: file)
+                    }
                 }
             }
         }
@@ -340,10 +414,37 @@ public final class WebViewLRUPool {
 
     // MARK: - Private Setup & Teardown
 
+    private func makeFlagsUserScript(for flags: TabRuntimeFlags) -> WKUserScript {
+        WKUserScript(
+            source: """
+            \(Self.flagsScriptMarker)
+            window.__prismInitialDarkMode = \(flags.darkModeEnabled ? "true" : "false");
+            window.__prismMediaInterceptionEnabled = \(flags.mediaInterceptionEnabled ? "true" : "false");
+            window.__prismYouTubeAdShieldEnabled = \(flags.youTubeAdShieldEnabled ? "true" : "false");
+            """,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false,
+            in: .page
+        )
+    }
+
+    private func rebuildFlagsScript(for tabID: UUID, on webView: WKWebView) {
+        guard let flags = tabFlags[tabID] else { return }
+        let controller = webView.configuration.userContentController
+        let preservedScripts = controller.userScripts.filter {
+            !$0.source.hasPrefix(Self.flagsScriptMarker)
+        }
+        controller.removeAllUserScripts()
+        controller.addUserScript(makeFlagsUserScript(for: flags))
+        for script in preservedScripts {
+            controller.addUserScript(script)
+        }
+    }
+
     private func makeConfiguration(
         tabID: UUID,
         isIncognito: Bool,
-        initialDarkMode: Bool,
+        flags: TabRuntimeFlags,
         settings: BrowserSettingsSnapshot
     ) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
@@ -357,74 +458,11 @@ public final class WebViewLRUPool {
         let controller = config.userContentController
 
         // 1. Dark Mode + Media Interception + YouTube Ad Shield flags injected atDocumentStart in .page world
-        let flagsScript = WKUserScript(
-            source: """
-            window.__prismInitialDarkMode = \(initialDarkMode ? "true" : "false");
-            window.__prismMediaInterceptionEnabled = \(settings.mediaInterceptionEnabled ? "true" : "false");
-            window.__prismYouTubeAdShieldEnabled = \(settings.youTubeAdShieldEnabled ? "true" : "false");
-            """,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false,
-            in: .page
-        )
-        controller.addUserScript(flagsScript)
+        controller.addUserScript(makeFlagsUserScript(for: flags))
 
-        if let ytShieldSource = AdBlockRuleCompiler.loadYouTubeAdShieldScript() {
-            controller.addUserScript(
-                WKUserScript(
-                    source: ytShieldSource,
-                    injectionTime: .atDocumentStart,
-                    forMainFrameOnly: false,
-                    in: .page
-                )
-            )
-        }
-
-        if let darkURL = Bundle.module.url(forResource: "DarkModeInjector.user", withExtension: "js"),
-           let darkSource = try? String(contentsOf: darkURL, encoding: .utf8) {
-            controller.addUserScript(
-                WKUserScript(
-                    source: darkSource,
-                    injectionTime: .atDocumentStart,
-                    forMainFrameOnly: false,
-                    in: .page
-                )
-            )
-        }
-
-        // 2. Mozilla Readability.js + ReaderExtractor.user.js isolated strictly in .defaultClient world
-        if let readabilityURL = Bundle.module.url(forResource: "Readability", withExtension: "js"),
-           let readabilitySource = try? String(contentsOf: readabilityURL, encoding: .utf8) {
-            controller.addUserScript(
-                WKUserScript(
-                    source: readabilitySource,
-                    injectionTime: .atDocumentEnd,
-                    forMainFrameOnly: true,
-                    in: .defaultClient
-                )
-            )
-        }
-        if let readerURL = Bundle.module.url(forResource: "ReaderExtractor.user", withExtension: "js"),
-           let readerSource = try? String(contentsOf: readerURL, encoding: .utf8) {
-            controller.addUserScript(
-                WKUserScript(
-                    source: readerSource,
-                    injectionTime: .atDocumentEnd,
-                    forMainFrameOnly: true,
-                    in: .defaultClient
-                )
-            )
-        }
-        if let translatorURL = Bundle.module.url(forResource: "DOMTranslator.user", withExtension: "js"),
-           let translatorSource = try? String(contentsOf: translatorURL, encoding: .utf8) {
-            controller.addUserScript(
-                WKUserScript(
-                    source: translatorSource,
-                    injectionTime: .atDocumentEnd,
-                    forMainFrameOnly: true,
-                    in: .defaultClient
-                )
-            )
+        // 2. Cached immutable bundle WKUserScripts (YouTubeAdShield, DarkModeInjector, Readability, ReaderExtractor, DOMTranslator)
+        for script in Self.cachedBundleUserScripts {
+            controller.addUserScript(script)
         }
 
         // 3. Tracker telemetry isolated in .defaultClient world
@@ -441,6 +479,7 @@ public final class WebViewLRUPool {
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         let controller = webView.configuration.userContentController
+        adBlockCompiler.clearGeneration(for: controller)
         controller.removeAllScriptMessageHandlers(from: .page)
         controller.removeAllScriptMessageHandlers(from: .defaultClient)
         controller.removeAllUserScripts()
@@ -459,7 +498,7 @@ public final class WebViewLRUPool {
             )
         }
         for id in victims {
-            evict(tabID: id, isIncognito: isTabIncognito(id))
+            evict(tabID: id, isIncognito: isTabIncognito(id), skipSnapshot: true)
         }
     }
 
@@ -488,7 +527,10 @@ public final class WebViewLRUPool {
         if isIncognito {
             incognitoInteractionStates[tabID] = data
         } else {
-            try? data.write(to: stateURL(for: tabID), options: .atomic)
+            let targetURL = stateURL(for: tabID)
+            Task.detached(priority: .utility) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
         }
     }
 
@@ -499,11 +541,28 @@ public final class WebViewLRUPool {
         return try? Data(contentsOf: stateURL(for: tabID))
     }
 
-    private func saveSnapshotData(_ data: Data, for tabID: UUID, isIncognito: Bool) {
+    private func saveSnapshotImage(
+        _ image: UIImage,
+        compressionQuality: CGFloat,
+        for tabID: UUID,
+        isIncognito: Bool
+    ) {
         if isIncognito {
-            incognitoSnapshots[tabID] = data
+            Task.detached(priority: .utility) { [weak self] in
+                guard let jpeg = image.jpegData(compressionQuality: compressionQuality) else { return }
+                await MainActor.run {
+                    guard let self else { return }
+                    if self.liveWebViews[tabID] != nil || self.incognitoInteractionStates[tabID] != nil {
+                        self.incognitoSnapshots[tabID] = jpeg
+                    }
+                }
+            }
         } else {
-            try? data.write(to: snapshotURL(for: tabID), options: .atomic)
+            let targetURL = snapshotURL(for: tabID)
+            Task.detached(priority: .utility) {
+                guard let jpeg = image.jpegData(compressionQuality: compressionQuality) else { return }
+                try? jpeg.write(to: targetURL, options: .atomic)
+            }
         }
     }
 

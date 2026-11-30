@@ -3,6 +3,38 @@ import ParallelDownloader
 import UIKit
 import WebKit
 
+@MainActor
+final class SingleShotContinuationBox<T: Sendable> {
+    nonisolated(unsafe) private var continuation: CheckedContinuation<T, Never>?
+    private let defaultValue: T
+
+    init(continuation: CheckedContinuation<T, Never>, defaultValue: T) {
+        self.continuation = continuation
+        self.defaultValue = defaultValue
+    }
+
+    func resume(with value: T) {
+        guard let continuation else { return }
+        self.continuation = nil
+        continuation.resume(returning: value)
+    }
+
+    func cancel() {
+        resume(with: defaultValue)
+    }
+
+    deinit {
+        if let continuation {
+            continuation.resume(returning: defaultValue)
+        }
+    }
+}
+
+private struct HTTPAuthCredentials: Sendable {
+    let username: String?
+    let password: String?
+}
+
 public enum BrowserDialogRequest: Identifiable {
     case jsAlert(id: UUID, host: String, message: String, onDismiss: @MainActor () -> Void)
     case jsConfirm(id: UUID, host: String, message: String, onDecision: @MainActor (Bool) -> Void)
@@ -15,6 +47,20 @@ public enum BrowserDialogRequest: Identifiable {
         case .jsConfirm(let id, _, _, _): return id
         case .jsPrompt(let id, _, _, _, _): return id
         case .httpAuth(let id, _, _, _): return id
+        }
+    }
+
+    @MainActor
+    public func cancel() {
+        switch self {
+        case .jsAlert(_, _, _, let onDismiss):
+            onDismiss()
+        case .jsConfirm(_, _, _, let onDecision):
+            onDecision(false)
+        case .jsPrompt(_, _, _, _, let onSubmit):
+            onSubmit(nil)
+        case .httpAuth(_, _, _, let onSubmit):
+            onSubmit(nil, nil)
         }
     }
 }
@@ -43,12 +89,20 @@ public protocol WebViewNavigationEventDelegate: AnyObject {
 
 @MainActor
 public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    private struct PendingDownloadMetadata {
+        weak var webView: WKWebView?
+        let suggestedFilename: String?
+        let mimeType: String?
+    }
+
     private let tabID: UUID
     private let isIncognito: Bool
     private weak var eventDelegate: (any WebViewNavigationEventDelegate)?
     private weak var trackedWebView: WKWebView?
 
-    private var downloadMetadataByTask: [ObjectIdentifier: (suggestedFilename: String?, mimeType: String?)] = [:]
+    private var pendingDownloadMetadata: [ObjectIdentifier: PendingDownloadMetadata] = [:]
+    private var handedOffDownloads: Set<ObjectIdentifier> = []
+    private var pendingDialogCancels: [UUID: @MainActor () -> Void] = [:]
     private var crashTimestamps: [Date] = []
     private var upgradedHTTPRequests: [String: URL] = [:]
     private var httpsFallbackHosts: Set<String> = []
@@ -68,6 +122,14 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
         trackedWebView = webView
         webView.navigationDelegate = self
         webView.uiDelegate = self
+    }
+
+    public func cancelPendingDialogs() {
+        let cancels = pendingDialogCancels
+        pendingDialogCancels.removeAll()
+        for cancel in cancels.values {
+            cancel()
+        }
     }
 
     // MARK: - WKNavigationDelegate
@@ -117,14 +179,19 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
             }
         }
 
-        // Handle target="_blank" links cleanly by spawning a new tab (or blocking script popups)
-        if navigationAction.targetFrame == nil, ["http", "https"].contains(scheme) {
-            if settings.blockPopups && navigationAction.navigationType == .other && !Self.isLikelyAuthPopup(url: url) {
-                eventDelegate?.navigationDidBlockPopup(tabID: tabID)
+        // Allow OAuth/auth popups and about:blank popups through so createWebViewWith preserves window.opener
+        if navigationAction.targetFrame == nil {
+            if Self.isLikelyAuthPopup(url: url) || url.absoluteString.lowercased() == "about:blank" {
+                return .allow
+            }
+            if ["http", "https"].contains(scheme) {
+                if settings.blockPopups && navigationAction.navigationType == .other {
+                    eventDelegate?.navigationDidBlockPopup(tabID: tabID)
+                    return .cancel
+                }
+                eventDelegate?.navigationDidRequestNewTab(url: url, isIncognito: isIncognito)
                 return .cancel
             }
-            eventDelegate?.navigationDidRequestNewTab(url: url, isIncognito: isIncognito)
-            return .cancel
         }
 
         return .allow
@@ -223,22 +290,28 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
 
         let host = challenge.protectionSpace.host
         let realm = challenge.protectionSpace.realm ?? host
-        let credentials: (String?, String?) = await withCheckedContinuation { continuation in
-            var resumed = false
-            let dialog = BrowserDialogRequest.httpAuth(id: UUID(), host: host, realm: realm) { user, pass in
-                guard !resumed else { return }
-                resumed = true
-                continuation.resume(returning: (user, pass))
+        let dialogID = UUID()
+        let credentials: HTTPAuthCredentials = await withCheckedContinuation { continuation in
+            let box = SingleShotContinuationBox(
+                continuation: continuation,
+                defaultValue: HTTPAuthCredentials(username: nil, password: nil)
+            )
+            pendingDialogCancels[dialogID] = {
+                box.cancel()
+            }
+            let dialog = BrowserDialogRequest.httpAuth(id: dialogID, host: host, realm: realm) { [weak self] user, pass in
+                self?.pendingDialogCancels.removeValue(forKey: dialogID)
+                box.resume(with: HTTPAuthCredentials(username: user, password: pass))
             }
             if let eventDelegate {
                 eventDelegate.navigationDidRequestDialog(dialog)
             } else {
-                resumed = true
-                continuation.resume(returning: (nil, nil))
+                pendingDialogCancels.removeValue(forKey: dialogID)
+                box.cancel()
             }
         }
 
-        if let user = credentials.0, let pass = credentials.1 {
+        if let user = credentials.username, let pass = credentials.password {
             return (.useCredential, URLCredential(user: user, password: pass, persistence: .forSession))
         }
         return (.cancelAuthenticationChallenge, nil)
@@ -248,15 +321,22 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
 
     public func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         download.delegate = self
-        handoffDownloadToParallelEngine(download, webView: webView, suggestedFilename: nil, mimeType: nil)
+        pendingDownloadMetadata[ObjectIdentifier(download)] = PendingDownloadMetadata(
+            webView: webView,
+            suggestedFilename: nil,
+            mimeType: nil
+        )
     }
 
     public func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         download.delegate = self
         let suggested = navigationResponse.response.suggestedFilename
         let mime = navigationResponse.response.mimeType
-        downloadMetadataByTask[ObjectIdentifier(download)] = (suggested, mime)
-        handoffDownloadToParallelEngine(download, webView: webView, suggestedFilename: suggested, mimeType: mime)
+        pendingDownloadMetadata[ObjectIdentifier(download)] = PendingDownloadMetadata(
+            webView: webView,
+            suggestedFilename: suggested,
+            mimeType: mime
+        )
     }
 
     public func download(
@@ -264,18 +344,35 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
         decideDestinationUsing response: URLResponse,
         suggestedFilename: String
     ) async -> URL? {
-        // Already handed off to ParallelDownloader; cancel WebKit internal transfer cleanly
         let key = ObjectIdentifier(download)
-        if downloadMetadataByTask[key] == nil, let webView = trackedWebView {
+        let metadata = pendingDownloadMetadata.removeValue(forKey: key)
+        guard handedOffDownloads.insert(key).inserted else {
+            return nil
+        }
+
+        if let webView = metadata?.webView ?? trackedWebView {
+            let resolvedFilename = suggestedFilename.isEmpty ? metadata?.suggestedFilename : suggestedFilename
+            let resolvedMime = response.mimeType ?? metadata?.mimeType
             handoffDownloadToParallelEngine(
                 download,
                 webView: webView,
-                suggestedFilename: suggestedFilename,
-                mimeType: response.mimeType
+                suggestedFilename: resolvedFilename,
+                mimeType: resolvedMime
             )
         }
-        downloadMetadataByTask.removeValue(forKey: key)
         return nil
+    }
+
+    public func downloadDidFinish(_ download: WKDownload) {
+        let key = ObjectIdentifier(download)
+        pendingDownloadMetadata.removeValue(forKey: key)
+        handedOffDownloads.remove(key)
+    }
+
+    public func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        let key = ObjectIdentifier(download)
+        pendingDownloadMetadata.removeValue(forKey: key)
+        handedOffDownloads.remove(key)
     }
 
     private func handoffDownloadToParallelEngine(
@@ -285,7 +382,6 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
         mimeType: String?
     ) {
         guard let targetURL = download.originalRequest?.url else {
-            download.cancel()
             return
         }
 
@@ -298,9 +394,6 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
             }
             return "\(scheme)://\(host)"
         }()
-
-        // Cancel WebKit's internal single-threaded transfer and hand off to SDMCore / ParallelDownloader
-        download.cancel()
 
         Task { @MainActor [weak self, weak webView] in
             guard let self, let webView else { return }
@@ -349,8 +442,12 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
             popupWebView.allowsBackForwardNavigationGestures = true
             popupWebView.isOpaque = true
             popupWebView.backgroundColor = .systemBackground
-            popupWebView.uiDelegate = self
-            eventDelegate?.navigationDidRequestPopup(BrowserPopupSession(webView: popupWebView))
+            let popupCoordinator = PopupWebViewCoordinator(webView: popupWebView) { [weak eventDelegate] closedWebView in
+                eventDelegate?.navigationDidClosePopup(webView: closedWebView)
+            }
+            eventDelegate?.navigationDidRequestPopup(
+                BrowserPopupSession(webView: popupWebView, coordinator: popupCoordinator)
+            )
             return popupWebView
         }
 
@@ -402,18 +499,21 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
         initiatedByFrame frame: WKFrameInfo
     ) async {
         let host = frame.securityOrigin.host.isEmpty ? (webView.url?.host ?? "Page") : frame.securityOrigin.host
+        let dialogID = UUID()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            var resumed = false
-            let dialog = BrowserDialogRequest.jsAlert(id: UUID(), host: host, message: message) {
-                guard !resumed else { return }
-                resumed = true
-                continuation.resume()
+            let box = SingleShotContinuationBox(continuation: continuation, defaultValue: ())
+            pendingDialogCancels[dialogID] = {
+                box.cancel()
+            }
+            let dialog = BrowserDialogRequest.jsAlert(id: dialogID, host: host, message: message) { [weak self] in
+                self?.pendingDialogCancels.removeValue(forKey: dialogID)
+                box.resume(with: ())
             }
             if let eventDelegate {
                 eventDelegate.navigationDidRequestDialog(dialog)
             } else {
-                resumed = true
-                continuation.resume()
+                pendingDialogCancels.removeValue(forKey: dialogID)
+                box.cancel()
             }
         }
     }
@@ -424,18 +524,21 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
         initiatedByFrame frame: WKFrameInfo
     ) async -> Bool {
         let host = frame.securityOrigin.host.isEmpty ? (webView.url?.host ?? "Page") : frame.securityOrigin.host
+        let dialogID = UUID()
         return await withCheckedContinuation { continuation in
-            var resumed = false
-            let dialog = BrowserDialogRequest.jsConfirm(id: UUID(), host: host, message: message) { confirmed in
-                guard !resumed else { return }
-                resumed = true
-                continuation.resume(returning: confirmed)
+            let box = SingleShotContinuationBox(continuation: continuation, defaultValue: false)
+            pendingDialogCancels[dialogID] = {
+                box.cancel()
+            }
+            let dialog = BrowserDialogRequest.jsConfirm(id: dialogID, host: host, message: message) { [weak self] confirmed in
+                self?.pendingDialogCancels.removeValue(forKey: dialogID)
+                box.resume(with: confirmed)
             }
             if let eventDelegate {
                 eventDelegate.navigationDidRequestDialog(dialog)
             } else {
-                resumed = true
-                continuation.resume(returning: false)
+                pendingDialogCancels.removeValue(forKey: dialogID)
+                box.cancel()
             }
         }
     }
@@ -447,23 +550,26 @@ public final class WebViewNavigationCoordinator: NSObject, WKNavigationDelegate,
         initiatedByFrame frame: WKFrameInfo
     ) async -> String? {
         let host = frame.securityOrigin.host.isEmpty ? (webView.url?.host ?? "Page") : frame.securityOrigin.host
+        let dialogID = UUID()
         return await withCheckedContinuation { continuation in
-            var resumed = false
+            let box = SingleShotContinuationBox<String?>(continuation: continuation, defaultValue: nil)
+            pendingDialogCancels[dialogID] = {
+                box.cancel()
+            }
             let dialog = BrowserDialogRequest.jsPrompt(
-                id: UUID(),
+                id: dialogID,
                 host: host,
                 prompt: prompt,
                 defaultText: defaultText ?? ""
-            ) { result in
-                guard !resumed else { return }
-                resumed = true
-                continuation.resume(returning: result)
+            ) { [weak self] result in
+                self?.pendingDialogCancels.removeValue(forKey: dialogID)
+                box.resume(with: result)
             }
             if let eventDelegate {
                 eventDelegate.navigationDidRequestDialog(dialog)
             } else {
-                resumed = true
-                continuation.resume(returning: nil)
+                pendingDialogCancels.removeValue(forKey: dialogID)
+                box.cancel()
             }
         }
     }
