@@ -124,7 +124,25 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
 
     public var isOmniboxExpanded: Bool = false
     public var omniboxText: String = ""
-    public var isChromeMinimized: Bool = false
+    @ObservationIgnored private var _isChromeMinimized: Bool = false
+    public var isChromeMinimized: Bool {
+        get {
+            access(keyPath: \.isChromeMinimized)
+            return _isChromeMinimized
+        }
+        set {
+            guard _isChromeMinimized != newValue else { return }
+            withMutation(keyPath: \.isChromeMinimized) {
+                _isChromeMinimized = newValue
+            }
+        }
+    }
+
+    public func setChromeMinimized(_ minimized: Bool) {
+        let effective = (settings.autoHideToolbarOnScroll && !activeTab.isStartPage) ? minimized : false
+        guard _isChromeMinimized != effective else { return }
+        isChromeMinimized = effective
+    }
     public var isTabGridPresented: Bool = false
     public var openGoogleAccountManagement: Bool = false
 
@@ -238,6 +256,8 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
     private var modelContext: ModelContext?
     private let archiveExporter: WebArchiveExporter
     private var toastClearTask: Task<Void, Never>?
+    @ObservationIgnored private var persistTabsTask: Task<Void, Never>?
+    @ObservationIgnored private var startPageTabIDs: Set<UUID> = []
 
     private let tabsPersistenceKey = "prismdm.v1.normalTabs"
     private let searchEngineKey = "prismdm.v1.searchEngine"
@@ -416,32 +436,51 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
         if !trimmed.isEmpty, let url = selectedSearchEngine.resolveNavigationURL(from: trimmed) {
             navigate(to: url)
         } else if let idx = activeTabIndex {
-            if let webView = webViewPool.existingWebView(for: activeTabID) {
+            dismissKeyboardIfNeeded()
+            if isOmniboxExpanded {
+                isOmniboxExpanded = false
+            }
+            let currentTabID = activeTabID
+            startPageTabIDs.insert(currentTabID)
+            if let webView = webViewPool.existingWebView(for: currentTabID) {
                 webView.stopLoading()
-                if let blankURL = URL(string: "about:blank") {
-                    webView.load(URLRequest(url: blankURL))
+                Task { @MainActor in
+                    await webView.pauseAllMediaPlayback()
                 }
             }
-            tabs[idx].urlString = ""
-            tabs[idx].title = tabs[idx].isIncognito ? "Private Tab" : "Start Page"
-            tabs[idx].isLoading = false
-            tabs[idx].estimatedProgress = 0
-            omniboxText = ""
+            var tab = tabs[idx]
+            tab.urlString = ""
+            tab.title = tab.isIncognito ? "Private Tab" : "Start Page"
+            tab.isLoading = false
+            tab.estimatedProgress = 0
+            tab.hasOnlySecureContent = true
+            tab.canGoBack = false
+            tabs[idx] = tab
+            if !omniboxText.isEmpty {
+                omniboxText = ""
+            }
             isChromeMinimized = false
             persistNormalTabs()
         }
     }
 
     public func navigate(to url: URL) {
+        startPageTabIDs.remove(activeTabID)
         if let idx = activeTabIndex {
-            tabs[idx].urlString = url.absoluteString
-            tabs[idx].lastAccessedAt = .now
-            if tabs[idx].title == "Start Page" || tabs[idx].title == "New Tab" {
-                tabs[idx].title = url.host ?? url.absoluteString
+            var tab = tabs[idx]
+            tab.urlString = url.absoluteString
+            tab.lastAccessedAt = .now
+            if tab.title == "Start Page" || tab.title == "New Tab" {
+                tab.title = url.host ?? url.absoluteString
             }
+            tabs[idx] = tab
         }
-        omniboxText = url.absoluteString
-        isOmniboxExpanded = false
+        if omniboxText != url.absoluteString {
+            omniboxText = url.absoluteString
+        }
+        if isOmniboxExpanded {
+            isOmniboxExpanded = false
+        }
         trackerMonitor.resetCount(for: activeTabID)
 
         let webView = activeWebView(autoLoadInitialURL: false)
@@ -483,6 +522,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
 
     public func goToHistoryItem(_ entry: TabBackForwardItem) {
         guard let webView = webViewPool.existingWebView(for: activeTabID) else { return }
+        startPageTabIDs.remove(activeTabID)
         if entry.isBack {
             let reversedBack = Array(webView.backForwardList.backList.reversed())
             if reversedBack.indices.contains(entry.offset) {
@@ -497,11 +537,35 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
     }
 
     public func goBack() {
-        webViewPool.existingWebView(for: activeTabID)?.goBack()
+        guard !activeTab.isStartPage else { return }
+        dismissKeyboardIfNeeded()
+        if isOmniboxExpanded {
+            isOmniboxExpanded = false
+        }
+        guard let webView = webViewPool.existingWebView(for: activeTabID) else {
+            navigateToHomepage()
+            return
+        }
+        guard webView.canGoBack else {
+            navigateToHomepage()
+            return
+        }
+        if let backItem = webView.backForwardList.backItem,
+           !Self.isBlankURLString(backItem.url.absoluteString) {
+            webView.goBack()
+        } else if let realBackItem = webView.backForwardList.backList.last(where: {
+            !Self.isBlankURLString($0.url.absoluteString)
+        }) {
+            webView.go(to: realBackItem)
+        } else {
+            navigateToHomepage()
+        }
     }
 
     public func goForward() {
-        webViewPool.existingWebView(for: activeTabID)?.goForward()
+        guard let webView = webViewPool.existingWebView(for: activeTabID), webView.canGoForward else { return }
+        startPageTabIDs.remove(activeTabID)
+        webView.goForward()
     }
 
     public func reloadOrStop() {
@@ -612,6 +676,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
     public func closeTab(_ tabID: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == tabID }) else { return }
         let removed = tabs.remove(at: idx)
+        startPageTabIDs.remove(removed.id)
         webViewPool.closeTab(tabID: removed.id, isIncognito: removed.isIncognito)
         mediaInterceptor.clearTab(removed.id)
         activeTabGrants.revokeAll(forTabID: removed.id)
@@ -636,6 +701,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
     public func closeAllNormalTabs() {
         let normalIDs = normalTabs.map(\.id)
         for id in normalIDs {
+            startPageTabIDs.remove(id)
             webViewPool.closeTab(tabID: id, isIncognito: false)
             mediaInterceptor.clearTab(id)
         }
@@ -665,6 +731,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
         let privateIDs = incognitoTabs.map(\.id)
         webViewPool.purgeIncognitoCaches(incognitoTabIDs: privateIDs)
         for id in privateIDs {
+            startPageTabIDs.remove(id)
             mediaInterceptor.clearTab(id)
         }
         activeTabGrants.revokeAll(forTabIDs: privateIDs)
@@ -696,7 +763,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
         Task { @MainActor [weak self] in
             _ = await self?.webViewPool.captureSnapshotAndState(for: currentID, isIncognito: currentIncognito)
         }
-        persistNormalTabs()
+        persistNormalTabs(immediate: true)
     }
 
     // MARK: - Granular Browsing Data Clearing
@@ -1125,21 +1192,65 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
 
     public func handleWebViewUpdate(_ update: WebViewObservableUpdate, for tabID: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == tabID }) else { return }
-        if !update.title.isEmpty {
-            tabs[idx].title = update.title
+
+        guard !startPageTabIDs.contains(tabID) else { return }
+        let incomingIsBlank = Self.isBlankURLString(update.urlString)
+
+        var tab = tabs[idx]
+        var didChange = false
+
+        if !update.title.isEmpty && !incomingIsBlank && tab.title != update.title {
+            tab.title = update.title
+            didChange = true
         }
-        if !update.urlString.isEmpty {
-            tabs[idx].urlString = update.urlString
-            if tabID == activeTabID && !isOmniboxExpanded {
+
+        if !update.urlString.isEmpty && !incomingIsBlank {
+            if tab.urlString != update.urlString {
+                tab.urlString = update.urlString
+                didChange = true
+            }
+            if tabID == activeTabID && !isOmniboxExpanded && omniboxText != update.urlString {
                 omniboxText = update.urlString
             }
         }
-        tabs[idx].isLoading = update.isLoading
-        tabs[idx].estimatedProgress = update.estimatedProgress
-        tabs[idx].canGoBack = update.canGoBack
-        tabs[idx].canGoForward = update.canGoForward
-        tabs[idx].hasOnlySecureContent = update.hasOnlySecureContent
-        tabs[idx].blockedTrackerCount = trackerMonitor.count(for: tabID)
+
+        if tab.isLoading != update.isLoading {
+            tab.isLoading = update.isLoading
+            didChange = true
+        }
+
+        let progressDelta = abs(tab.estimatedProgress - update.estimatedProgress)
+        let isBoundaryProgress = (update.estimatedProgress == 0 || update.estimatedProgress >= 1.0)
+            && tab.estimatedProgress != update.estimatedProgress
+        if isBoundaryProgress || progressDelta >= 0.01 {
+            tab.estimatedProgress = update.estimatedProgress
+            didChange = true
+        }
+
+        if tab.canGoBack != update.canGoBack {
+            tab.canGoBack = update.canGoBack
+            didChange = true
+        }
+
+        if tab.canGoForward != update.canGoForward {
+            tab.canGoForward = update.canGoForward
+            didChange = true
+        }
+
+        if !incomingIsBlank && tab.hasOnlySecureContent != update.hasOnlySecureContent {
+            tab.hasOnlySecureContent = update.hasOnlySecureContent
+            didChange = true
+        }
+
+        let trackerCount = trackerMonitor.count(for: tabID)
+        if tab.blockedTrackerCount != trackerCount {
+            tab.blockedTrackerCount = trackerCount
+            didChange = true
+        }
+
+        if didChange {
+            tabs[idx] = tab
+        }
     }
 
     public func showToast(_ message: String) {
@@ -1155,6 +1266,10 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
     // MARK: - WebViewNavigationEventDelegate
 
     public func navigationDidStartLoad(tabID: UUID, url: URL?) {
+        guard !startPageTabIDs.contains(tabID) else { return }
+        if let url, Self.isBlankURLString(url.absoluteString) {
+            return
+        }
         trackerMonitor.resetCount(for: tabID)
         mediaInterceptor.clearTab(tabID)
         activeTabGrants.revokeAll(forTabID: tabID)
@@ -1167,12 +1282,27 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
             isDeveloperMode: settings.developerModeEnabled
         )
         if let idx = tabs.firstIndex(where: { $0.id == tabID }) {
-            tabs[idx].isLoading = true
-            tabs[idx].blockedTrackerCount = 0
+            var tab = tabs[idx]
+            var didChange = false
+            if !tab.isLoading {
+                tab.isLoading = true
+                didChange = true
+            }
+            if tab.blockedTrackerCount != 0 {
+                tab.blockedTrackerCount = 0
+                didChange = true
+            }
+            if didChange {
+                tabs[idx] = tab
+            }
         }
     }
 
     public func navigationDidCommit(tabID: UUID, url: URL?, title: String?) {
+        guard !startPageTabIDs.contains(tabID) else { return }
+        if let url, Self.isBlankURLString(url.absoluteString) {
+            return
+        }
         guard let host = url?.host?.lowercased() else { return }
         if let webView = webViewPool.existingWebView(for: tabID) {
             applySitePreferencesIfPresent(for: host, to: tabID, webView: webView)
@@ -1180,16 +1310,37 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
     }
 
     public func navigationDidFinish(tabID: UUID, url: URL?, title: String?) {
+        guard !startPageTabIDs.contains(tabID) else { return }
+        if let url, Self.isBlankURLString(url.absoluteString) {
+            return
+        }
         guard let idx = tabs.firstIndex(where: { $0.id == tabID }) else { return }
-        tabs[idx].isLoading = false
-        tabs[idx].blockedTrackerCount = trackerMonitor.count(for: tabID)
+        var tab = tabs[idx]
+        var didChange = false
+        if tab.isLoading {
+            tab.isLoading = false
+            didChange = true
+        }
+        let trackerCount = trackerMonitor.count(for: tabID)
+        if tab.blockedTrackerCount != trackerCount {
+            tab.blockedTrackerCount = trackerCount
+            didChange = true
+        }
         if let url {
-            tabs[idx].urlString = url.absoluteString
-            if let title, !title.isEmpty {
-                tabs[idx].title = title
+            let abs = url.absoluteString
+            if tab.urlString != abs {
+                tab.urlString = abs
+                didChange = true
             }
-            if !tabs[idx].isIncognito {
-                recordHistoryVisit(url: url, title: tabs[idx].title)
+            if let title, !title.isEmpty, tab.title != title {
+                tab.title = title
+                didChange = true
+            }
+            if didChange {
+                tabs[idx] = tab
+            }
+            if !tab.isIncognito {
+                recordHistoryVisit(url: url, title: tab.title)
                 persistNormalTabs()
                 if let host = url.host?.lowercased(), host.hasSuffix("google.com") || host.hasSuffix("youtube.com") {
                     Task { @MainActor [weak self] in
@@ -1197,11 +1348,14 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
                     }
                 }
             }
+        } else if didChange {
+            tabs[idx] = tab
         }
     }
 
     public func navigationDidFail(tabID: UUID, error: Error) {
-        if let idx = tabs.firstIndex(where: { $0.id == tabID }) {
+        guard !startPageTabIDs.contains(tabID) else { return }
+        if let idx = tabs.firstIndex(where: { $0.id == tabID }), tabs[idx].isLoading {
             tabs[idx].isLoading = false
         }
         PrismLogCenter.record(.error, category: .browser, "Navigation failed: \(error.localizedDescription)")
@@ -1358,19 +1512,59 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
         try? modelContext.save()
     }
 
-    private func persistNormalTabs() {
-        let toSave = normalTabs
-        if let data = try? JSONEncoder().encode(toSave) {
-            UserDefaults.standard.set(data, forKey: tabsPersistenceKey)
+    private func persistNormalTabs(immediate: Bool = false) {
+        persistTabsTask?.cancel()
+        if immediate {
+            persistTabsTask = nil
+            let toSave = normalTabs
+            if let data = try? JSONEncoder().encode(toSave) {
+                UserDefaults.standard.set(data, forKey: tabsPersistenceKey)
+            }
+            return
+        }
+        persistTabsTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self else { return }
+            let toSave = self.normalTabs
+            let key = self.tabsPersistenceKey
+            let encoded: Data? = await Task.detached(priority: .utility) {
+                try? JSONEncoder().encode(toSave)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let encoded {
+                UserDefaults.standard.set(encoded, forKey: key)
+            }
         }
     }
 
     private static func loadPersistedTabs(key: String) -> [BrowserTabState] {
         guard let data = UserDefaults.standard.data(forKey: key),
-              let decoded = try? JSONDecoder().decode([BrowserTabState].self, from: data) else {
+              var decoded = try? JSONDecoder().decode([BrowserTabState].self, from: data) else {
             return []
         }
+        for idx in decoded.indices where decoded[idx].isStartPage {
+            decoded[idx].urlString = ""
+            decoded[idx].title = decoded[idx].isIncognito ? "Private Tab" : "Start Page"
+            decoded[idx].isLoading = false
+            decoded[idx].estimatedProgress = 0
+            decoded[idx].hasOnlySecureContent = true
+        }
         return decoded
+    }
+
+    private static func isBlankURLString(_ raw: String) -> Bool {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .hasPrefix("about:blank")
+    }
+
+    private func dismissKeyboardIfNeeded() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
     }
 
     // MARK: - Extensions & DevTools Helpers
@@ -1496,6 +1690,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
             if target.id == activeTabID {
                 navigate(to: url)
             } else if let idx = tabs.firstIndex(where: { $0.id == target.id }) {
+                startPageTabIDs.remove(target.id)
                 tabs[idx].urlString = url.absoluteString
                 if let wv = webViewPool.existingWebView(for: target.id) {
                     wv.load(URLRequest(url: url))
