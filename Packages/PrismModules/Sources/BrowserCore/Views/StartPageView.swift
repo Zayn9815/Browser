@@ -21,10 +21,10 @@ public struct StartPageView: View {
     @State private var dropTargetShortcutID: UUID?
 
     private let shortcutColumns = [
-        GridItem(.flexible(), spacing: 14),
-        GridItem(.flexible(), spacing: 14),
-        GridItem(.flexible(), spacing: 14),
-        GridItem(.flexible(), spacing: 14),
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12),
     ]
 
     public init(
@@ -45,24 +45,48 @@ public struct StartPageView: View {
         store.settings.searchBarPosition == .top
     }
 
+    private var offlineRuleCountText: String {
+        let activeCount = store.adBlockCompiler.totalActiveRules
+        if activeCount > 0 {
+            return "\(activeCount) offline rules."
+        }
+        if let bundledCount = AdBlockManifestLoader.loadBundledManifest()?.totalRuleCount, bundledCount > 0 {
+            return "\(bundledCount) offline rules."
+        }
+        return AdBlockManifestLoader.summary()
+    }
+
+    private var privacyRingProgress: Double {
+        if store.activeTab.isIncognito {
+            return 0.85
+        }
+        guard store.globalAdBlockEnabled else {
+            return 0.12
+        }
+        let blocked = Double(store.trackerMonitor.sessionTotalBlocked)
+        // Always show a vibrant active arc (0.68..0.94) that grows smoothly with blocked trackers
+        let scaled = min(0.26, log10(max(1.0, blocked + 1.0)) * 0.11)
+        return 0.68 + scaled
+    }
+
     public var body: some View {
         let tokens = themeEngine.tokens
         ZStack {
             PrismAtmosphericWallpaperView(themeEngine: themeEngine)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 18) {
                     headerSection(tokens: tokens)
-                    shortcutsSection(tokens: tokens)
+                    favoritesCardSection(tokens: tokens)
                     privacyReportCard(tokens: tokens)
                     quickActionsSection(tokens: tokens)
                     if !bookmarks.isEmpty {
                         bookmarksSection(tokens: tokens)
                     }
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, isTopBarMode ? 20 : 22)
-                .padding(.bottom, 32)
+                .padding(.horizontal, 16)
+                .padding(.top, isTopBarMode ? 14 : 12)
+                .padding(.bottom, 22)
             }
             .scrollIndicators(.hidden)
         }
@@ -76,80 +100,158 @@ public struct StartPageView: View {
         }
     }
 
-    // MARK: - Top Brand & Google Account Pill
+    // MARK: - Top Brand Header & Glowing Sign In Pill
 
     private func headerSection(tokens: PrismThemeTokens) -> some View {
-        HStack(alignment: .center) {
-            HStack(spacing: 10) {
-                Image(systemName: store.activeTab.isIncognito ? "eye.slash.fill" : "pyramid.fill")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(store.activeTab.isIncognito ? Color.purple : tokens.accent)
-                    .shadow(color: (store.activeTab.isIncognito ? Color.purple : tokens.accent).opacity(0.45), radius: 8)
+        let isIncognito = store.activeTab.isIncognito
+        return HStack(alignment: .center, spacing: 12) {
+            HStack(spacing: 11) {
+                if isIncognito {
+                    ZStack {
+                        Circle()
+                            .fill(tokens.incognitoAccent.opacity(tokens.isLight ? 0.16 : 0.22))
+                            .frame(width: 40, height: 40)
+                        Image(systemName: "eye.slash.fill")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(tokens.incognitoAccent)
+                    }
+                    .overlay(
+                        Circle()
+                            .strokeBorder(tokens.incognitoAccent.opacity(0.65), lineWidth: 1.2)
+                    )
+                    .shadow(color: tokens.incognitoAccent.opacity(0.45), radius: 8)
+                } else {
+                    PrismLogoEmblemView(size: 40)
+                }
 
-                Text(store.activeTab.isIncognito ? "Private" : "PrismDM")
-                    .font(.largeTitle.weight(.bold))
-                    .foregroundStyle(tokens.primaryText)
+                VStack(alignment: .leading, spacing: 1) {
+                    if isIncognito {
+                        (
+                            Text("Prism")
+                                .foregroundStyle(tokens.primaryText)
+                            + Text("Private")
+                                .foregroundStyle(tokens.incognitoAccent)
+                        )
+                        .font(.title.weight(.bold))
+                        .lineLimit(1)
+
+                        Text("Zero Cookies. Stay Private.")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(tokens.secondaryText)
+                            .lineLimit(1)
+                    } else {
+                        (
+                            Text("Prism")
+                                .foregroundStyle(tokens.primaryText)
+                            + Text("DM")
+                                .foregroundStyle(tokens.accent)
+                        )
+                        .font(.title.weight(.bold))
+                        .lineLimit(1)
+
+                        Text("Browse Fast. Stay Private.")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(tokens.secondaryText)
+                            .lineLimit(1)
+                    }
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            if !store.activeTab.isIncognito {
+            if !isIncognito {
                 Button {
                     store.presentGoogleSignIn(manageAccount: store.googleAccount.isSignedIn)
                 } label: {
-                    if store.googleAccount.isSignedIn, let profile = store.googleAccount.profile {
-                        HStack(spacing: 6) {
-                            Text(profile.initials)
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(tokens.accentText)
-                                .frame(width: 26, height: 26)
-                                .background(tokens.accent, in: .circle)
-                            Text("Google")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(tokens.primaryText)
+                    Group {
+                        if store.googleAccount.isSignedIn, let profile = store.googleAccount.profile {
+                            HStack(spacing: 7) {
+                                Text(profile.initials)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(tokens.accentText)
+                                    .frame(width: 26, height: 26)
+                                    .background(tokens.accent, in: Circle())
+                                Text("Google")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(tokens.primaryText)
+                                    .lineLimit(1)
+                            }
+                            .padding(.leading, 7)
+                            .padding(.trailing, 13)
+                        } else {
+                            HStack(spacing: 7) {
+                                Image(systemName: "person.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(tokens.primaryText)
+                                Text("Sign In")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(tokens.primaryText)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 14)
                         }
-                        .padding(.leading, 4)
-                        .padding(.trailing, 11)
-                        .padding(.vertical, 4)
-                        .prismGlassPill(interactive: true)
-                    } else {
-                        Label("Sign In", systemImage: "person.crop.circle")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(tokens.primaryText)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .prismGlassPill(interactive: true)
                     }
+                    .frame(minHeight: 40)
+                    .prismGlassPill(interactive: true)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                tokens.glowAccent.opacity(tokens.isLight ? 0.65 : 0.88),
+                                lineWidth: 1.3
+                            )
+                    )
+                    .shadow(
+                        color: tokens.glowAccent.opacity(tokens.isLight ? 0.16 : 0.40),
+                        radius: 10,
+                        y: 2
+                    )
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel(store.googleAccount.isSignedIn ? "Manage Google Account" : "Sign In")
             }
         }
     }
 
-    // MARK: - Safari iOS 26 Style 4-Column Favorites / Shortcuts Grid
+    // MARK: - Favorites Luminous Glass Card
 
-    private func shortcutsSection(tokens: PrismThemeTokens) -> some View {
+    private func favoritesCardSection(tokens: PrismThemeTokens) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Favorites")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(tokens.primaryText)
+            HStack(alignment: .center) {
+                HStack(spacing: 8) {
+                    Image(systemName: "star.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(tokens.warning)
+                        .shadow(color: tokens.warning.opacity(tokens.isLight ? 0.20 : 0.45), radius: 5)
+
+                    Text("Favorites")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(tokens.primaryText)
+                }
 
                 Spacer()
 
-                Button(isEditingShortcuts ? "Done" : "Edit") {
+                Button {
                     withAnimation(.snappy(duration: 0.22)) {
                         isEditingShortcuts.toggle()
                     }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(isEditingShortcuts ? "Done" : "Edit")
+                            .font(.subheadline.weight(.semibold))
+                        if !isEditingShortcuts {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.bold))
+                        }
+                    }
+                    .foregroundStyle(tokens.accent)
+                    .frame(minWidth: 44, minHeight: 36, alignment: .trailing)
+                    .contentShape(Rectangle())
                 }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(tokens.accent)
-                .frame(minWidth: 44, minHeight: 36, alignment: .trailing)
-                .contentShape(Rectangle())
                 .buttonStyle(.borderless)
             }
 
-            LazyVGrid(columns: shortcutColumns, spacing: 16) {
+            LazyVGrid(columns: shortcutColumns, spacing: 14) {
                 ForEach(Array(store.shortcutStore.shortcuts.enumerated()), id: \.element.id) { index, shortcut in
                     shortcutTile(shortcut: shortcut, index: index, tokens: tokens)
                         .onAppear {
@@ -165,10 +267,17 @@ public struct StartPageView: View {
                     } label: {
                         VStack(spacing: 7) {
                             Image(systemName: "plus")
-                                .font(.title2.weight(.semibold))
+                                .font(.title3.weight(.semibold))
                                 .foregroundStyle(tokens.accent)
                                 .frame(width: 60, height: 60)
-                                .prismGlassCard(cornerRadius: 16)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(tokens.elevatedSurface.opacity(tokens.isLight ? 0.85 : 0.72))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .strokeBorder(tokens.cardRimGlow, lineWidth: 1)
+                                )
 
                             Text("Add")
                                 .font(.caption2.weight(.semibold))
@@ -181,11 +290,14 @@ public struct StartPageView: View {
                 }
             }
         }
+        .padding(16)
+        .prismGlassCard(cornerRadius: 24)
     }
 
     private func shortcutTile(shortcut: StartPageShortcut, index: Int, tokens: PrismThemeTokens) -> some View {
         let cachedImage = store.shortcutStore.cachedFaviconsByHost[shortcut.host]
         let isDropTargeted = dropTargetShortcutID == shortcut.id
+        let tileShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return ZStack(alignment: .topTrailing) {
             Button {
                 if isEditingShortcuts {
@@ -202,13 +314,13 @@ public struct StartPageView: View {
                             Image(uiImage: cachedImage)
                                 .resizable()
                                 .scaledToFit()
-                                .frame(width: 34, height: 34)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .frame(width: 36, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                         } else {
                             ZStack {
                                 Circle()
                                     .fill(Color.prismHex(shortcut.brandHex).gradient)
-                                    .frame(width: 36, height: 36)
+                                    .frame(width: 38, height: 38)
                                 Text(shortcut.monogram)
                                     .font(.headline.weight(.bold))
                                     .foregroundStyle(.white)
@@ -216,10 +328,21 @@ public struct StartPageView: View {
                         }
                     }
                     .frame(width: 60, height: 60)
-                    .prismGlassCard(cornerRadius: 16)
+                    .background(
+                        tileShape
+                            .fill(tokens.elevatedSurface.opacity(tokens.isLight ? 0.90 : 0.78))
+                    )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(isDropTargeted ? tokens.accent : Color.clear, lineWidth: 2)
+                        tileShape
+                            .strokeBorder(
+                                isDropTargeted ? tokens.accent : tokens.cardRimGlow,
+                                lineWidth: isDropTargeted ? 2 : 1
+                            )
+                    )
+                    .shadow(
+                        color: Color.black.opacity(tokens.isLight ? 0.08 : 0.35),
+                        radius: 6,
+                        y: 3
                     )
 
                     Text(shortcut.title)
@@ -315,75 +438,171 @@ public struct StartPageView: View {
         }
     }
 
-    // MARK: - Safari iOS 26 Style Frosted Privacy Report Glass Card
+    // MARK: - Privacy Report Luminous Glass Card
 
     private func privacyReportCard(tokens: PrismThemeTokens) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Privacy Report")
-                .font(.title3.weight(.bold))
-                .foregroundStyle(tokens.primaryText)
+        let isIncognito = store.activeTab.isIncognito
+        let shieldColor = isIncognito ? tokens.incognitoAccent : tokens.accent
+        let ringGlowColor = isIncognito ? tokens.incognitoAccent : tokens.glowAccent
 
-            Button {
-                store.presentSheet(.siteMenu)
-            } label: {
-                HStack(spacing: 14) {
-                    HStack(spacing: 6) {
-                        Image(systemName: store.activeTab.isIncognito
-                            ? "lock.shield.fill"
-                            : (store.globalAdBlockEnabled ? "shield.lefthalf.filled" : "shield.slash"))
-                            .font(.title2.weight(.bold))
-                            .foregroundStyle(store.activeTab.isIncognito ? .purple : tokens.accent)
+        return Button {
+            store.presentSheet(.siteMenu)
+        } label: {
+            VStack(alignment: .leading, spacing: 14) {
+                // Header row
+                HStack(spacing: 8) {
+                    Image(systemName: isIncognito
+                        ? "lock.shield.fill"
+                        : (store.globalAdBlockEnabled ? "shield.lefthalf.filled" : "shield.slash"))
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(shieldColor)
+                        .shadow(color: ringGlowColor.opacity(tokens.isLight ? 0.22 : 0.55), radius: 5)
 
-                        Text("\(store.trackerMonitor.sessionTotalBlocked)")
-                            .font(.title2.weight(.bold).monospacedDigit())
-                            .foregroundStyle(tokens.primaryText)
-                    }
+                    Text("Privacy Report")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(tokens.primaryText)
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(store.activeTab.isIncognito
-                            ? "Private Incognito session active. Zero cookies or history saved."
-                            : (store.globalAdBlockEnabled
-                                ? "PrismDM Shield active with \(store.adBlockCompiler.totalActiveRules > 0 ? "\(store.adBlockCompiler.totalActiveRules) offline rules" : AdBlockManifestLoader.summary())."
-                                : "AdBlock paused. Tap to configure Shield & YouTube Ad-Free protection."))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(tokens.primaryText)
-                            .multilineTextAlignment(.leading)
+                    Spacer()
 
-                        if !store.activeTab.isIncognito && store.settings.youTubeAdShieldEnabled && store.globalAdBlockEnabled {
-                            Text("EasyList • EasyPrivacy • YouTube Ad-Free Shield")
-                                .font(.caption2.weight(.semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(tokens.secondaryText)
+                }
+
+                // Content row: Circular glowing ring + count | hairline | Shield status & rule count
+                HStack(alignment: .center, spacing: 12) {
+                    HStack(spacing: 11) {
+                        ZStack {
+                            Circle()
+                                .stroke(shieldColor.opacity(tokens.isLight ? 0.18 : 0.22), lineWidth: 5.5)
+
+                            Circle()
+                                .trim(from: 0, to: privacyRingProgress)
+                                .stroke(
+                                    AngularGradient(
+                                        colors: [ringGlowColor.opacity(0.65), shieldColor, ringGlowColor],
+                                        center: .center
+                                    ),
+                                    style: StrokeStyle(lineWidth: 5.5, lineCap: .round)
+                                )
+                                .rotationEffect(.degrees(-90))
+                                .shadow(
+                                    color: ringGlowColor.opacity(tokens.isLight ? 0.25 : 0.72),
+                                    radius: 7
+                                )
+
+                            Circle()
+                                .fill(shieldColor.opacity(tokens.isLight ? 0.10 : 0.12))
+                                .padding(7)
+
+                            Image(systemName: isIncognito ? "lock.shield.fill" : "checkmark.shield.fill")
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(shieldColor)
+                                .shadow(color: ringGlowColor.opacity(0.45), radius: 5)
+                        }
+                        .frame(width: 62, height: 62)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(store.trackerMonitor.sessionTotalBlocked)")
+                                .font(.title2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(tokens.primaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+
+                            Text("Trackers\nBlocked")
+                                .font(.caption2.weight(.medium))
                                 .foregroundStyle(tokens.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
 
-                    Spacer(minLength: 4)
+                    Rectangle()
+                        .fill(tokens.hairline)
+                        .frame(width: 1, height: 56)
 
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(tokens.secondaryText)
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: isIncognito ? "eye.slash.fill" : "checkmark.shield.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(shieldColor)
+                            .padding(.top, 2)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            if isIncognito {
+                                Text("Private session active")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(tokens.primaryText)
+                                    .multilineTextAlignment(.leading)
+
+                                Text("Zero cookies or history saved.")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(shieldColor)
+                                    .multilineTextAlignment(.leading)
+                            } else if store.globalAdBlockEnabled {
+                                Text("PrismDM Shield active with")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(tokens.primaryText)
+                                    .multilineTextAlignment(.leading)
+
+                                Text(offlineRuleCountText)
+                                    .font(.caption.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(shieldColor)
+                                    .multilineTextAlignment(.leading)
+
+                                if store.settings.youTubeAdShieldEnabled {
+                                    Text("EasyList • EasyPrivacy • YouTube Ad-Free Shield")
+                                        .font(.caption2)
+                                        .foregroundStyle(tokens.secondaryText)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            } else {
+                                Text("AdBlock paused")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(tokens.primaryText)
+
+                                Text("Tap to configure Shield & YouTube Ad-Free protection.")
+                                    .font(.caption2)
+                                    .foregroundStyle(tokens.secondaryText)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .prismGlassCard(cornerRadius: 22)
-                .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Privacy Report")
-            .accessibilityHint("Opens Shield and Site Controls")
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .prismGlassCard(cornerRadius: 24, bottomGlow: true)
+            .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Privacy Report")
+        .accessibilityHint("Opens Shield and Site Controls")
     }
 
-    // MARK: - Quick Actions
+    // MARK: - Quick Actions (2x2 Rim-Lit Glass Pills)
 
     private func quickActionsSection(tokens: PrismThemeTokens) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Quick Actions")
-                .font(.title3.weight(.bold))
-                .foregroundStyle(tokens.primaryText)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 7) {
+                Image(systemName: "bolt.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(tokens.warning)
+                    .shadow(color: tokens.warning.opacity(tokens.isLight ? 0.20 : 0.45), radius: 5)
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                quickActionTile(title: "Downloads", icon: "arrow.down.circle.fill", tokens: tokens, action: onOpenDownloads)
-                quickActionTile(title: "Vault", icon: "lock.doc.fill", tokens: tokens, action: onOpenVault)
+                Text("Quick Actions")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(tokens.primaryText)
+            }
+            .padding(.horizontal, 2)
+
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                spacing: 10
+            ) {
+                quickActionTile(title: "Downloads", icon: "arrow.down.to.line", tokens: tokens, action: onOpenDownloads)
+                quickActionTile(title: "Vault", icon: "lock.fill", tokens: tokens, action: onOpenVault)
                 quickActionTile(title: "Library", icon: "books.vertical.fill", tokens: tokens) {
                     store.presentSheet(.bookmarksHistory)
                 }
@@ -401,19 +620,28 @@ public struct StartPageView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 Image(systemName: icon)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(tokens.accent)
+                    .shadow(color: tokens.glowAccent.opacity(tokens.isLight ? 0.15 : 0.45), radius: 5)
+                    .frame(width: 24)
+
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(tokens.primaryText)
-                Spacer()
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tokens.secondaryText)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .prismGlassCard(cornerRadius: 16)
-            .contentShape(Rectangle())
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .prismGlassCard(cornerRadius: 20)
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .buttonStyle(.borderless)
     }
@@ -424,7 +652,7 @@ public struct StartPageView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Bookmarks")
-                    .font(.title3.weight(.bold))
+                    .font(.headline.weight(.bold))
                     .foregroundStyle(tokens.primaryText)
                 Spacer()
                 Button("Show All") {
@@ -434,6 +662,7 @@ public struct StartPageView: View {
                 .foregroundStyle(tokens.accent)
                 .buttonStyle(.borderless)
             }
+            .padding(.horizontal, 2)
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                 ForEach(bookmarks.prefix(6)) { bookmark in
@@ -454,7 +683,7 @@ public struct StartPageView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .prismGlassCard(cornerRadius: 16)
+                        .prismGlassCard(cornerRadius: 18)
                     }
                     .buttonStyle(.borderless)
                 }
