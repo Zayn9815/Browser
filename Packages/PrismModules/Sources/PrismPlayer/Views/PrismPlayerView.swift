@@ -104,14 +104,12 @@ public struct PrismPlayerCanvasView: View {
     private let onDismiss: () -> Void
     private let onRequestDownload: ((PlayableSource) -> Void)?
 
-    @State private var avEngine = NativeAVPlayerEngine()
-    @State private var mpvEngine = MPVUniversalEngine()
-    @State private var orientationController = OrientationLockController.shared
+    @State private var avEngine: NativeAVPlayerEngine
+    @State private var mpvEngine: MPVUniversalEngine
+    @State private var orientationController: OrientationLockController
     @State private var brightnessVolumeController = BrightnessAndVolumeController()
+    @State private var hudViewModel: PlayerHUDViewModel
 
-    @State private var isHUDVisible = true
-    @State private var isHUDLocked = false
-    @State private var activeIndicator: ActivePlayerGestureIndicator?
     @State private var loadErrorMessage: String?
     @State private var hudAutoHideTask: Task<Void, Never>?
     @State private var hasCleanedUp = false
@@ -121,48 +119,15 @@ public struct PrismPlayerCanvasView: View {
     }
 
     private var activeIsPlaying: Bool {
-        activeCoreKind == .nativeAVPlayer ? avEngine.isPlaying : mpvEngine.isPlaying
+        hudViewModel.isPlaying
     }
 
     private var activeCurrentTime: Double {
-        activeCoreKind == .nativeAVPlayer ? avEngine.currentTimeSeconds : mpvEngine.currentTimeSeconds
+        hudViewModel.currentTimeSeconds
     }
 
     private var activeDuration: Double {
-        activeCoreKind == .nativeAVPlayer ? avEngine.durationSeconds : mpvEngine.durationSeconds
-    }
-
-    private var activeBuffered: Double {
-        activeCoreKind == .nativeAVPlayer ? avEngine.bufferedSeconds : mpvEngine.bufferedSeconds
-    }
-
-    private var activeRate: Float {
-        activeCoreKind == .nativeAVPlayer ? avEngine.playbackRate : mpvEngine.playbackRate
-    }
-
-    private var activeAspectMode: PlayerAspectMode {
-        activeCoreKind == .nativeAVPlayer ? avEngine.aspectMode : mpvEngine.aspectMode
-    }
-
-    private var activeAudioTracks: [PlayerMediaTrack] {
-        activeCoreKind == .nativeAVPlayer ? avEngine.audioTracks : mpvEngine.audioTracks
-    }
-
-    private var activeSubtitleTracks: [PlayerMediaTrack] {
-        activeCoreKind == .nativeAVPlayer ? avEngine.subtitleTracks : mpvEngine.subtitleTracks
-    }
-
-    private var activeSelectedAudioID: Int? {
-        activeCoreKind == .nativeAVPlayer ? avEngine.selectedAudioTrackID : mpvEngine.selectedAudioTrackID
-    }
-
-    private var activeSelectedSubtitleID: Int? {
-        activeCoreKind == .nativeAVPlayer ? avEngine.selectedSubtitleTrackID : mpvEngine.selectedSubtitleTrackID
-    }
-
-    private var canDownloadSource: Bool {
-        if case .remoteStream = source { return onRequestDownload != nil }
-        return false
+        hudViewModel.durationSeconds
     }
 
     public init(
@@ -181,6 +146,27 @@ public struct PrismPlayerCanvasView: View {
         self.onHUDChromeStateChanged = onHUDChromeStateChanged
         self.onDismiss = onDismiss
         self.onRequestDownload = onRequestDownload
+
+        let av = NativeAVPlayerEngine()
+        let mpv = MPVUniversalEngine()
+        let orientation = OrientationLockController.shared
+        let canDownload: Bool = {
+            if case .remoteStream = source { return onRequestDownload != nil }
+            return false
+        }()
+
+        self._avEngine = State(initialValue: av)
+        self._mpvEngine = State(initialValue: mpv)
+        self._orientationController = State(initialValue: orientation)
+        self._hudViewModel = State(
+            initialValue: PlayerHUDViewModel(
+                source: source,
+                avEngine: av,
+                mpvEngine: mpv,
+                orientationController: orientation,
+                canDownload: canDownload
+            )
+        )
     }
 
     public var body: some View {
@@ -202,17 +188,17 @@ public struct PrismPlayerCanvasView: View {
             .ignoresSafeArea()
 
             PlayerGestureCanvas(
-                isHUDLocked: isHUDLocked,
+                isHUDLocked: hudViewModel.isHUDLocked,
                 currentTimeSeconds: activeCurrentTime,
                 durationSeconds: activeDuration,
                 brightnessVolumeController: brightnessVolumeController,
-                activeIndicator: $activeIndicator,
+                activeIndicator: $hudViewModel.activeIndicator,
                 onSingleTap: {
                     withAnimation(.easeInOut(duration: 0.20)) {
-                        isHUDVisible.toggle()
+                        hudViewModel.isHUDVisible.toggle()
                     }
-                    onHUDChromeStateChanged(isHUDVisible, activeIsPlaying)
-                    if isHUDVisible {
+                    onHUDChromeStateChanged(hudViewModel.isHUDVisible, activeIsPlaying)
+                    if hudViewModel.isHUDVisible {
                         scheduleHUDAutoHide()
                     }
                 },
@@ -247,83 +233,13 @@ public struct PrismPlayerCanvasView: View {
                 .padding(.horizontal, 24)
             }
 
-            PlayerLiquidGlassHUD(
-                source: source,
-                coreKind: activeCoreKind,
-                isPlaying: activeIsPlaying,
-                currentTimeSeconds: activeCurrentTime,
-                durationSeconds: activeDuration,
-                bufferedSeconds: activeBuffered,
-                playbackRate: activeRate,
-                aspectMode: activeAspectMode,
-                isPiPSupported: activeCoreKind == .nativeAVPlayer && avEngine.isPiPSupported,
-                isLandscapeLocked: orientationController.isCurrentlyLandscape,
-                isHUDVisible: isHUDVisible,
-                isHUDLocked: isHUDLocked,
-                activeIndicator: activeIndicator,
-                audioTracks: activeAudioTracks,
-                subtitleTracks: activeSubtitleTracks,
-                selectedAudioTrackID: activeSelectedAudioID,
-                selectedSubtitleTrackID: activeSelectedSubtitleID,
-                canDownload: canDownloadSource,
-                onClose: closePlayer,
-                onTogglePlayPause: togglePlayPause,
-                onSkip: { delta in Task { await skip(by: delta) } },
-                onSeek: { seconds in Task { await seek(to: seconds, accurate: true) } },
-                onSelectSpeed: { rate in
-                    if activeCoreKind == .nativeAVPlayer {
-                        avEngine.playbackRate = rate
-                    } else {
-                        mpvEngine.playbackRate = rate
-                    }
-                    scheduleHUDAutoHide()
-                },
-                onCycleAspectMode: {
-                    let all = PlayerAspectMode.allCases
-                    let next = all[((all.firstIndex(of: activeAspectMode) ?? 0) + 1) % all.count]
-                    if activeCoreKind == .nativeAVPlayer {
-                        avEngine.aspectMode = next
-                    } else {
-                        mpvEngine.aspectMode = next
-                    }
-                    scheduleHUDAutoHide()
-                },
-                onTogglePiP: {
-                    avEngine.togglePictureInPicture()
-                },
-                onToggleOrientation: {
-                    orientationController.toggleOrientation()
-                    scheduleHUDAutoHide()
-                },
-                onToggleLock: {
-                    withAnimation(.snappy) {
-                        isHUDLocked.toggle()
-                    }
-                    scheduleHUDAutoHide()
-                },
-                onSelectAudioTrack: { id in
-                    if activeCoreKind == .nativeAVPlayer {
-                        avEngine.selectAudioTrack(id)
-                    } else {
-                        mpvEngine.selectAudioTrack(id)
-                    }
-                },
-                onSelectSubtitleTrack: { id in
-                    if activeCoreKind == .nativeAVPlayer {
-                        avEngine.selectSubtitleTrack(id)
-                    } else {
-                        mpvEngine.selectSubtitleTrack(id)
-                    }
-                },
-                onTapDownload: {
-                    onRequestDownload?(source)
-                }
-            )
+            PlayerLiquidGlassHUD(viewModel: hudViewModel)
         }
         .task {
+            wireHUDCallbacks()
             brightnessVolumeController.beginSession()
             orientationController.beginPlayerSession(autoLockLandscape: autoLockLandscape)
-            onHUDChromeStateChanged(isHUDVisible, true)
+            onHUDChromeStateChanged(hudViewModel.isHUDVisible, true)
             await startPlayback()
             scheduleHUDAutoHide()
         }
@@ -331,7 +247,62 @@ public struct PrismPlayerCanvasView: View {
             cleanupSession()
         }
         .onChange(of: activeIsPlaying) { _, playing in
-            onHUDChromeStateChanged(isHUDVisible, playing)
+            onHUDChromeStateChanged(hudViewModel.isHUDVisible, playing)
+        }
+    }
+
+    private func wireHUDCallbacks() {
+        hudViewModel.onClose = { closePlayer() }
+        hudViewModel.onTogglePlayPause = { togglePlayPause() }
+        hudViewModel.onSkip = { delta in Task { await skip(by: delta) } }
+        hudViewModel.onSeek = { seconds in Task { await seek(to: seconds, accurate: true) } }
+        hudViewModel.onSelectSpeed = { rate in
+            if activeCoreKind == .nativeAVPlayer {
+                avEngine.playbackRate = rate
+            } else {
+                mpvEngine.playbackRate = rate
+            }
+            scheduleHUDAutoHide()
+        }
+        hudViewModel.onCycleAspectMode = {
+            let all = PlayerAspectMode.allCases
+            let next = all[((all.firstIndex(of: hudViewModel.aspectMode) ?? 0) + 1) % all.count]
+            if activeCoreKind == .nativeAVPlayer {
+                avEngine.aspectMode = next
+            } else {
+                mpvEngine.aspectMode = next
+            }
+            scheduleHUDAutoHide()
+        }
+        hudViewModel.onTogglePiP = {
+            avEngine.togglePictureInPicture()
+        }
+        hudViewModel.onToggleOrientation = {
+            orientationController.toggleOrientation()
+            scheduleHUDAutoHide()
+        }
+        hudViewModel.onToggleLock = {
+            withAnimation(.snappy) {
+                hudViewModel.isHUDLocked.toggle()
+            }
+            scheduleHUDAutoHide()
+        }
+        hudViewModel.onSelectAudioTrack = { id in
+            if activeCoreKind == .nativeAVPlayer {
+                avEngine.selectAudioTrack(id)
+            } else {
+                mpvEngine.selectAudioTrack(id)
+            }
+        }
+        hudViewModel.onSelectSubtitleTrack = { id in
+            if activeCoreKind == .nativeAVPlayer {
+                avEngine.selectSubtitleTrack(id)
+            } else {
+                mpvEngine.selectSubtitleTrack(id)
+            }
+        }
+        hudViewModel.onTapDownload = {
+            onRequestDownload?(source)
         }
     }
 
@@ -388,7 +359,7 @@ public struct PrismPlayerCanvasView: View {
             try? await Task.sleep(for: .seconds(4.0))
             guard !Task.isCancelled, activeIsPlaying else { return }
             withAnimation(.easeInOut(duration: 0.25)) {
-                isHUDVisible = false
+                hudViewModel.isHUDVisible = false
             }
             onHUDChromeStateChanged(false, activeIsPlaying)
         }
