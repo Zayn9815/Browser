@@ -30,7 +30,7 @@ private struct PrismThemeBackdropCanvas: View, Equatable {
     let tokens: PrismThemeTokens
     let highContrast: Bool
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tokens.id == rhs.tokens.id && lhs.highContrast == rhs.highContrast
     }
 
