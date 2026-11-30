@@ -97,7 +97,7 @@ public final class ExtensionHotReloader {
             _ = try? await webView.evaluateJavaScript(
                 "if (typeof window.__prismExtCleanup === 'function') { try { window.__prismExtCleanup(); } catch (_) {} }",
                 in: nil,
-                in: world
+                contentWorld: world
             )
         }
 
@@ -127,11 +127,11 @@ public final class ExtensionHotReloader {
                 // Ensure console shim metadata is present before executing scripts
                 let shimSource = loadConsoleShimSource(extensionID: extensionID, extensionName: manifest.name)
                 if let shimSource {
-                    _ = try? await webView.evaluateJavaScript(shimSource, in: nil, in: world)
+                    _ = try? await webView.evaluateJavaScript(shimSource, in: nil, contentWorld: world)
                 }
 
                 for script in rebuiltScripts {
-                    _ = try? await webView.evaluateJavaScript(script.source, in: nil, in: world)
+                    _ = try? await webView.evaluateJavaScript(script.source, in: nil, contentWorld: world)
                 }
                 reinjectedCount += 1
             }

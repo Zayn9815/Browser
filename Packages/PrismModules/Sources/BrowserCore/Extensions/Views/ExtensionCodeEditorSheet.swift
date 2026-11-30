@@ -300,6 +300,7 @@ private struct CodeTextViewRepresentable: UIViewRepresentable {
         uiView.tintColor = tintColor
     }
 
+    @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: CodeTextViewRepresentable
 

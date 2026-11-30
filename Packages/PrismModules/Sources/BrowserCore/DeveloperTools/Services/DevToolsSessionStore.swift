@@ -155,7 +155,7 @@ public final class DevToolsSessionStore: DevToolsScriptMessageHandling {
         """
 
         do {
-            let result = try await webView.evaluateJavaScript(wrappedScript, in: nil, in: world)
+            let result = try await webView.evaluateJavaScript(wrappedScript, in: nil, contentWorld: world)
             let text = (result as? String) ?? String(describing: result ?? "undefined")
             if text.hasPrefix("__PRISM_ERR__:") {
                 let errText = String(text.dropFirst("__PRISM_ERR__:".count))
@@ -195,13 +195,13 @@ public final class DevToolsSessionStore: DevToolsScriptMessageHandling {
     public func startElementPicker() async {
         guard let webView = boundWebView else { return }
         isElementPickerActive = true
-        _ = try? await webView.evaluateJavaScript("window.__prismDevTools?.startPicker?.()", in: nil, in: .page)
+        _ = try? await webView.evaluateJavaScript("window.__prismDevTools?.startPicker?.()", in: nil, contentWorld: .page)
     }
 
     public func stopElementPicker() async {
         isElementPickerActive = false
         guard let webView = boundWebView else { return }
-        _ = try? await webView.evaluateJavaScript("window.__prismDevTools?.stopPicker?.()", in: nil, in: .page)
+        _ = try? await webView.evaluateJavaScript("window.__prismDevTools?.stopPicker?.()", in: nil, contentWorld: .page)
     }
 
     public func inspectSelector(_ selector: String) async {
@@ -209,7 +209,7 @@ public final class DevToolsSessionStore: DevToolsScriptMessageHandling {
         let trimmed = selector.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let js = "window.__prismDevTools?.inspectSelector?.(\(Self.jsStringLiteral(trimmed)))"
-        if let dict = try? await webView.evaluateJavaScript(js, in: nil, in: .page) as? [String: Any] {
+        if let dict = try? await webView.evaluateJavaScript(js, in: nil, contentWorld: .page) as? [String: Any] {
             selectedElement = Self.parseElementNode(from: dict)
         }
     }
@@ -276,7 +276,7 @@ public final class DevToolsSessionStore: DevToolsScriptMessageHandling {
         guard let snapshot = try? await webView.evaluateJavaScript(
             "window.__prismDevTools?.getStorageSnapshot?.()",
             in: nil,
-            in: .page
+            contentWorld: .page
         ) as? [String: Any] else {
             return
         }
@@ -290,7 +290,7 @@ public final class DevToolsSessionStore: DevToolsScriptMessageHandling {
               let webView = boundWebView else { return }
         let areaName = area == .sessionStorage ? "sessionStorage" : "localStorage"
         let js = "window.__prismDevTools?.setStorageItem?.(\(Self.jsStringLiteral(areaName)), \(Self.jsStringLiteral(key)), \(Self.jsStringLiteral(value)))"
-        _ = try? await webView.evaluateJavaScript(js, in: nil, in: .page)
+        _ = try? await webView.evaluateJavaScript(js, in: nil, contentWorld: .page)
         await refreshWebStorage()
     }
 
@@ -299,7 +299,7 @@ public final class DevToolsSessionStore: DevToolsScriptMessageHandling {
               let webView = boundWebView else { return }
         let areaName = item.area == .sessionStorage ? "sessionStorage" : "localStorage"
         let js = "window.__prismDevTools?.removeStorageItem?.(\(Self.jsStringLiteral(areaName)), \(Self.jsStringLiteral(item.key)))"
-        _ = try? await webView.evaluateJavaScript(js, in: nil, in: .page)
+        _ = try? await webView.evaluateJavaScript(js, in: nil, contentWorld: .page)
         await refreshWebStorage()
     }
 
@@ -315,7 +315,7 @@ public final class DevToolsSessionStore: DevToolsScriptMessageHandling {
         _ = try? await webView.evaluateJavaScript(
             "window.__prismDevTools?.clearStorage?.(\(Self.jsStringLiteral(areaName)))",
             in: nil,
-            in: .page
+            contentWorld: .page
         )
         await refreshWebStorage()
     }
