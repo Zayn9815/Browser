@@ -17,6 +17,7 @@ public struct ExtractedReaderArticle: Identifiable, Sendable, Equatable, Codable
     public let excerpt: String
     public let contentHTML: String
     public let textLength: Int
+    public let sourceURL: URL?
 
     public init(
         id: UUID = UUID(),
@@ -25,7 +26,8 @@ public struct ExtractedReaderArticle: Identifiable, Sendable, Equatable, Codable
         siteName: String,
         excerpt: String,
         contentHTML: String,
-        textLength: Int
+        textLength: Int,
+        sourceURL: URL? = nil
     ) {
         self.id = id
         self.title = title
@@ -34,6 +36,65 @@ public struct ExtractedReaderArticle: Identifiable, Sendable, Equatable, Codable
         self.excerpt = excerpt
         self.contentHTML = contentHTML
         self.textLength = textLength
+        self.sourceURL = sourceURL
+    }
+}
+
+@MainActor
+public enum PrismActiveSheet: Identifiable {
+    case downloads
+    case vault
+    case settings
+    case browserMenu
+    case tabHistory
+    case qrScanner
+    case siteMenu
+    case bookmarksHistory
+    case googleSignIn
+    case popup(BrowserPopupSession)
+    case reader(ExtractedReaderArticle)
+
+    nonisolated public var id: String {
+        switch self {
+        case .downloads: return "downloads"
+        case .vault: return "vault"
+        case .settings: return "settings"
+        case .browserMenu: return "browserMenu"
+        case .tabHistory: return "tabHistory"
+        case .qrScanner: return "qrScanner"
+        case .siteMenu: return "siteMenu"
+        case .bookmarksHistory: return "bookmarksHistory"
+        case .googleSignIn: return "googleSignIn"
+        case .popup(let session): return "popup-\(session.id.uuidString)"
+        case .reader(let article): return "reader-\(article.id.uuidString)"
+        }
+    }
+
+    public var isPopup: Bool {
+        if case .popup = self { return true }
+        return false
+    }
+}
+
+public struct BrowsingDataClearOptions: Sendable, Equatable {
+    public var clearHistory: Bool
+    public var clearCookies: Bool
+    public var clearCaches: Bool
+    public var clearTabSnapshots: Bool
+    public var clearSitePreferences: Bool
+
+    public init(
+        clearHistory: Bool = true,
+        clearCookies: Bool = true,
+        clearCaches: Bool = true,
+        clearTabSnapshots: Bool = true,
+        clearSitePreferences: Bool = false
+    ) {
+        self.clearHistory = clearHistory
+        self.clearCookies = clearCookies
+        self.clearCaches = clearCaches
+        self.clearTabSnapshots = clearTabSnapshots
+        self.clearSitePreferences = clearSitePreferences
     }
 }
 
@@ -52,15 +113,93 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
     public var omniboxText: String = ""
     public var isChromeMinimized: Bool = false
     public var isTabGridPresented: Bool = false
-    public var isTabHistoryPresented: Bool = false
-    public var isQRScannerPresented: Bool = false
-    public var isSiteMenuPresented: Bool = false
-    public var isBrowserMenuPresented: Bool = false
-    public var isBookmarksHistoryPresented: Bool = false
-    public var isGoogleSignInPresented: Bool = false
     public var openGoogleAccountManagement: Bool = false
 
-    public var activeReaderArticle: ExtractedReaderArticle?
+    // Unified single-sheet coordinator with pending queue
+    public var activeSheet: PrismActiveSheet?
+    public var pendingSheet: PrismActiveSheet?
+
+    // Legacy sheet flags bridged cleanly to activeSheet for full compatibility
+    public var isTabHistoryPresented: Bool {
+        get { if case .tabHistory = activeSheet { return true }; return false }
+        set {
+            if newValue {
+                presentSheet(.tabHistory)
+            } else if case .tabHistory = activeSheet {
+                activeSheet = nil
+            }
+        }
+    }
+
+    public var isQRScannerPresented: Bool {
+        get { if case .qrScanner = activeSheet { return true }; return false }
+        set {
+            if newValue {
+                presentSheet(.qrScanner)
+            } else if case .qrScanner = activeSheet {
+                activeSheet = nil
+            }
+        }
+    }
+
+    public var isSiteMenuPresented: Bool {
+        get { if case .siteMenu = activeSheet { return true }; return false }
+        set {
+            if newValue {
+                presentSheet(.siteMenu)
+            } else if case .siteMenu = activeSheet {
+                activeSheet = nil
+            }
+        }
+    }
+
+    public var isBrowserMenuPresented: Bool {
+        get { if case .browserMenu = activeSheet { return true }; return false }
+        set {
+            if newValue {
+                presentSheet(.browserMenu)
+            } else if case .browserMenu = activeSheet {
+                activeSheet = nil
+            }
+        }
+    }
+
+    public var isBookmarksHistoryPresented: Bool {
+        get { if case .bookmarksHistory = activeSheet { return true }; return false }
+        set {
+            if newValue {
+                presentSheet(.bookmarksHistory)
+            } else if case .bookmarksHistory = activeSheet {
+                activeSheet = nil
+            }
+        }
+    }
+
+    public var isGoogleSignInPresented: Bool {
+        get { if case .googleSignIn = activeSheet { return true }; return false }
+        set {
+            if newValue {
+                presentSheet(.googleSignIn)
+            } else if case .googleSignIn = activeSheet {
+                activeSheet = nil
+            }
+        }
+    }
+
+    public var activeReaderArticle: ExtractedReaderArticle? {
+        get {
+            if case .reader(let article) = activeSheet { return article }
+            return nil
+        }
+        set {
+            if let article = newValue {
+                presentSheet(.reader(article))
+            } else if case .reader = activeSheet {
+                activeSheet = nil
+            }
+        }
+    }
+
     public var activeDialog: BrowserDialogRequest?
     public var activePopupSession: BrowserPopupSession?
     public var statusToastMessage: String?
@@ -196,9 +335,36 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
         globalAdBlockEnabled ? allowlistedHosts : ["*"]
     }
 
+    // MARK: - Unified Sheet Coordinator
+
+    public func presentSheet(_ sheet: PrismActiveSheet) {
+        if activeSheet == nil {
+            activeSheet = sheet
+        } else if activeSheet?.id != sheet.id {
+            pendingSheet = sheet
+            activeSheet = nil
+        }
+    }
+
+    public func handleSheetDismissed(wasPopup: Bool = false) {
+        if wasPopup {
+            if let session = activePopupSession {
+                session.teardown()
+                activePopupSession = nil
+            }
+            Task { @MainActor [weak self] in
+                await self?.googleAccount.refreshSessionStatus()
+            }
+        }
+        if let next = pendingSheet {
+            pendingSheet = nil
+            activeSheet = next
+        }
+    }
+
     public func presentGoogleSignIn(manageAccount: Bool = false) {
         openGoogleAccountManagement = manageAccount
-        isGoogleSignInPresented = true
+        presentSheet(.googleSignIn)
     }
 
     // MARK: - Navigation Actions
@@ -382,6 +548,15 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
         persistNormalTabs()
     }
 
+    public func canSelectAdjacentTab(delta: Int) -> Bool {
+        let sameModeTabs = tabs.filter { $0.isIncognito == activeTab.isIncognito }
+        guard sameModeTabs.count > 1,
+              let currentPos = sameModeTabs.firstIndex(where: { $0.id == activeTabID }) else {
+            return false
+        }
+        return sameModeTabs.indices.contains(currentPos + delta)
+    }
+
     @discardableResult
     public func selectAdjacentTab(delta: Int) -> Bool {
         let sameModeTabs = tabs.filter { $0.isIncognito == activeTab.isIncognito }
@@ -420,6 +595,34 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
         persistNormalTabs()
     }
 
+    public func closeAllNormalTabs() {
+        let normalIDs = normalTabs.map(\.id)
+        for id in normalIDs {
+            webViewPool.closeTab(tabID: id, isIncognito: false)
+            mediaInterceptor.clearTab(id)
+        }
+        tabs.removeAll { !$0.isIncognito }
+        let fresh = BrowserTabState(
+            title: "Start Page",
+            urlString: "",
+            preferDesktopUserAgent: settings.defaultRequestDesktopSite
+        )
+        tabs.insert(fresh, at: 0)
+        if !tabs.contains(where: { $0.id == activeTabID }) {
+            activeTabID = fresh.id
+            omniboxText = ""
+        }
+        persistNormalTabs()
+    }
+
+    public func switchToNormalTab() {
+        if let existingNormal = normalTabs.first {
+            selectTab(existingNormal.id)
+        } else {
+            createTab(url: nil, isIncognito: false, activate: true)
+        }
+    }
+
     public func closeAllIncognitoTabs() {
         let privateIDs = incognitoTabs.map(\.id)
         webViewPool.purgeIncognitoCaches(incognitoTabIDs: privateIDs)
@@ -455,6 +658,53 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
             _ = await self?.webViewPool.captureSnapshotAndState(for: currentID, isIncognito: currentIncognito)
         }
         persistNormalTabs()
+    }
+
+    // MARK: - Granular Browsing Data Clearing
+
+    public func clearBrowsingData(_ options: BrowsingDataClearOptions, modelContext: ModelContext? = nil) async {
+        let targetContext = modelContext ?? self.modelContext
+
+        var webTypes: Set<String> = []
+        if options.clearCookies {
+            webTypes.insert(WKWebsiteDataTypeCookies)
+            webTypes.insert(WKWebsiteDataTypeSessionStorage)
+        }
+        if options.clearCaches {
+            webTypes.insert(WKWebsiteDataTypeDiskCache)
+            webTypes.insert(WKWebsiteDataTypeMemoryCache)
+            webTypes.insert(WKWebsiteDataTypeFetchCache)
+            webTypes.insert(WKWebsiteDataTypeOfflineWebApplicationCache)
+            webTypes.insert(WKWebsiteDataTypeLocalStorage)
+            webTypes.insert(WKWebsiteDataTypeIndexedDBDatabases)
+            webTypes.insert(WKWebsiteDataTypeServiceWorkerRegistrations)
+        }
+        if !webTypes.isEmpty {
+            await WKWebsiteDataStore.default().removeData(ofTypes: webTypes, modifiedSince: .distantPast)
+        }
+
+        if options.clearCookies {
+            await googleAccount.refreshSessionStatus()
+        }
+
+        if options.clearHistory,
+           let targetContext,
+           let entries = try? targetContext.fetch(FetchDescriptor<HistoryRecord>()) {
+            for entry in entries {
+                targetContext.delete(entry)
+            }
+            try? targetContext.save()
+        }
+
+        if options.clearTabSnapshots {
+            webViewPool.clearDiskSnapshotsAndStates()
+        }
+
+        if options.clearSitePreferences {
+            clearAllSitePreferences()
+        }
+
+        showToast("Selected browsing data cleared.")
     }
 
     // MARK: - Site Controls & Browser Settings Mutators
@@ -764,14 +1014,16 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
                 showToast(errorMsg)
                 return
             }
-            activeReaderArticle = ExtractedReaderArticle(
+            let article = ExtractedReaderArticle(
                 title: (dict["title"] as? String) ?? activeTab.title,
                 byline: (dict["byline"] as? String) ?? "",
                 siteName: (dict["siteName"] as? String) ?? activeTab.displayHost,
                 excerpt: (dict["excerpt"] as? String) ?? "",
                 contentHTML: (dict["contentHTML"] as? String) ?? "",
-                textLength: (dict["textLength"] as? Int) ?? 0
+                textLength: (dict["textLength"] as? Int) ?? 0,
+                sourceURL: webView.url ?? activeTab.currentURL
             )
+            presentSheet(.reader(article))
         } catch {
             showToast("Reader Mode failed: \(error.localizedDescription)")
         }
@@ -915,12 +1167,16 @@ public final class BrowserStore: WebViewNavigationEventDelegate {
     public func navigationDidRequestPopup(_ session: BrowserPopupSession) {
         activePopupSession?.teardown()
         activePopupSession = session
+        presentSheet(.popup(session))
     }
 
     public func navigationDidClosePopup(webView: WKWebView) {
         if let session = activePopupSession, session.webView === webView {
             session.teardown()
             activePopupSession = nil
+            if case .popup(let activeSession) = activeSheet, activeSession.id == session.id {
+                activeSheet = nil
+            }
             Task { @MainActor [weak self] in
                 await self?.googleAccount.refreshSessionStatus()
             }
