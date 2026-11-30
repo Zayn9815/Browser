@@ -1,9 +1,11 @@
 @preconcurrency import AVFoundation
+import PrismCore
 import SwiftUI
 import UIKit
 import VisionKit
 
 public struct QRCodeScannerSheet: View {
+    @Environment(PrismThemeEngine.self) private var themeEngine
     @Environment(\.dismiss) private var dismiss
     private let onScannedCode: @MainActor (String) -> Void
 
@@ -41,7 +43,7 @@ public struct QRCodeScannerSheet: View {
                 VStack {
                     Spacer()
                     RoundedRectangle(cornerRadius: 24)
-                        .strokeBorder(PrismBrandPalette.crimsonAccent, lineWidth: 3)
+                        .strokeBorder(themeEngine.tokens.accent, lineWidth: 3)
                         .frame(width: 240, height: 240)
                         .background(.clear)
                     Spacer()
