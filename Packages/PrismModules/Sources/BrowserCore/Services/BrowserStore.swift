@@ -302,6 +302,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
             self.tabs = [initial]
             self.activeTabID = initial.id
         }
+        self.extensionCoordinator.setTabHost(self)
     }
 
     public var currentSettingsSnapshot: BrowserSettingsSnapshot {
@@ -321,6 +322,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
                 enabledSourceLists: self.settings.enabledAdBlockSourceLists
             )
             await self.googleAccount.refreshSessionStatus()
+            await self.extensionCoordinator.loadExtensions()
         }
     }
 
@@ -1375,5 +1377,179 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
     public func syncUnpackedExtensionsIfNeeded() async {
         guard settings.developerModeEnabled else { return }
         await extensionCoordinator.syncUnpackedExtensions()
+    }
+
+    public func setDeveloperModeEnabled(_ enabled: Bool) {
+        settings.developerModeEnabled = enabled
+        settings.save()
+        webViewPool.applyDeveloperModeEnabled(enabled || settings.webInspectorEnabled)
+    }
+
+    public func setWebInspectorEnabled(_ enabled: Bool) {
+        settings.webInspectorEnabled = enabled
+        settings.save()
+        webViewPool.applyDeveloperModeEnabled(enabled || settings.developerModeEnabled)
+    }
+
+    public func setAutoWatchUnpackedExtensions(_ enabled: Bool) {
+        settings.autoWatchUnpackedExtensions = enabled
+        settings.save()
+    }
+
+    public func setDevToolsPreserveLogsOnNavigate(_ enabled: Bool) {
+        settings.devToolsPreserveLogsOnNavigate = enabled
+        settings.save()
+        devToolsStore.preserveLogsOnNavigate = enabled
+    }
+
+    // MARK: - ExtensionTabHost
+
+    private func tabInfo(for tab: BrowserTabState, at index: Int) -> ExtensionTabInfo {
+        ExtensionTabInfo(
+            id: index + 1,
+            windowId: 1,
+            index: index,
+            url: tab.urlString.isEmpty ? nil : tab.urlString,
+            title: tab.title,
+            active: tab.id == activeTabID,
+            incognito: tab.isIncognito
+        )
+    }
+
+    private func resolveTab(forNumericID tabID: Int?) -> BrowserTabState? {
+        guard let tabID else { return activeTab }
+        let idx = tabID - 1
+        guard tabs.indices.contains(idx) else { return nil }
+        return tabs[idx]
+    }
+
+    public func extensionQueryTabs(activeOnly: Bool?, urlPattern: String?) -> [ExtensionTabInfo] {
+        var results: [ExtensionTabInfo] = []
+        for (idx, tab) in tabs.enumerated() {
+            if let activeOnly, activeOnly != (tab.id == activeTabID) {
+                continue
+            }
+            if let urlPattern, !urlPattern.isEmpty {
+                guard let url = tab.currentURL,
+                      MatchPatternMatcher.matches(url: url, pattern: urlPattern) else {
+                    continue
+                }
+            }
+            results.append(tabInfo(for: tab, at: idx))
+        }
+        return results
+    }
+
+    public func extensionActiveTab() -> ExtensionTabInfo? {
+        guard let idx = activeTabIndex else { return nil }
+        return tabInfo(for: tabs[idx], at: idx)
+    }
+
+    public func extensionCreateTab(url: URL, active: Bool) -> ExtensionTabInfo? {
+        createTab(url: url, isIncognito: activeTab.isIncognito, activate: active)
+        guard let idx = tabs.lastIndex(where: { $0.urlString == url.absoluteString }) ?? activeTabIndex else {
+            return nil
+        }
+        return tabInfo(for: tabs[idx], at: idx)
+    }
+
+    public func extensionUpdateTab(tabID: Int?, url: URL?, active: Bool?) -> ExtensionTabInfo? {
+        guard let target = resolveTab(forNumericID: tabID) else { return nil }
+        if active == true {
+            selectTab(target.id)
+        }
+        if let url {
+            if target.id == activeTabID {
+                navigate(to: url)
+            } else if let idx = tabs.firstIndex(where: { $0.id == target.id }) {
+                tabs[idx].urlString = url.absoluteString
+                if let wv = webViewPool.existingWebView(for: target.id) {
+                    wv.load(URLRequest(url: url))
+                }
+            }
+        }
+        guard let idx = tabs.firstIndex(where: { $0.id == target.id }) else { return nil }
+        return tabInfo(for: tabs[idx], at: idx)
+    }
+
+    public func extensionCloseTab(tabID: Int) -> Bool {
+        guard let target = resolveTab(forNumericID: tabID) else { return false }
+        closeTab(target.id)
+        return true
+    }
+
+    public func extensionReloadTab(tabID: Int?) -> Bool {
+        guard let target = resolveTab(forNumericID: tabID) else { return false }
+        if let wv = webViewPool.existingWebView(for: target.id) {
+            wv.reload()
+            return true
+        }
+        if target.id == activeTabID {
+            reloadOrStop()
+            return true
+        }
+        return false
+    }
+
+    public func extensionExecuteScript(tabID: Int?, worldName: String, code: String) async throws -> Any? {
+        guard let target = resolveTab(forNumericID: tabID),
+              let wv = webViewPool.existingWebView(for: target.id) else {
+            return nil
+        }
+        let world = WKContentWorld.world(name: worldName)
+        return try await wv.callAsyncJavaScript(
+            "return (function() { \(code) })();",
+            arguments: [:],
+            in: nil,
+            contentWorld: world
+        )
+    }
+
+    public func extensionInsertCSS(tabID: Int?, css: String) async throws {
+        guard let target = resolveTab(forNumericID: tabID),
+              let wv = webViewPool.existingWebView(for: target.id) else {
+            return
+        }
+        let js = """
+        (function(css) {
+            const style = document.createElement('style');
+            style.setAttribute('data-prism-ext-css', '1');
+            style.textContent = css;
+            (document.head || document.documentElement)?.appendChild(style);
+        })(css);
+        """
+        _ = try await wv.callAsyncJavaScript(js, arguments: ["css": css], in: nil, contentWorld: .page)
+    }
+
+    public func extensionRemoveCSS(tabID: Int?, css: String) async throws {
+        guard let target = resolveTab(forNumericID: tabID),
+              let wv = webViewPool.existingWebView(for: target.id) else {
+            return
+        }
+        let js = """
+        (function(css) {
+            document.querySelectorAll('style[data-prism-ext-css]').forEach(el => {
+                if (el.textContent === css) el.remove();
+            });
+        })(css);
+        """
+        _ = try await wv.callAsyncJavaScript(js, arguments: ["css": css], in: nil, contentWorld: .page)
+    }
+
+    public func extensionSendMessageToTab(tabID: Int?, extensionID: String, payloadJSON: String) async throws -> Any? {
+        guard let target = resolveTab(forNumericID: tabID),
+              let wv = webViewPool.existingWebView(for: target.id) else {
+            return nil
+        }
+        let world = ExtensionRuntimeCoordinator.contentWorld(for: extensionID)
+        let js = """
+        return (function() {
+            if (typeof window.__prismDispatchRuntimeMessage === 'function') {
+                return window.__prismDispatchRuntimeMessage(\(payloadJSON));
+            }
+            return null;
+        })();
+        """
+        return try await wv.callAsyncJavaScript(js, arguments: [:], in: nil, contentWorld: world)
     }
 }
