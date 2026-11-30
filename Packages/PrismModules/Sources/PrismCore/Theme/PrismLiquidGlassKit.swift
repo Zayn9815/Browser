@@ -2,8 +2,11 @@ import SwiftUI
 
 // MARK: - Static Luminous Silk-Wave Atmospheric Backdrop (zero continuous GPU loops)
 
+public typealias PrismSilkWaveBackdrop = PrismThemeBackdropView
+
 /// Battery-friendly luminous silk-wave backdrop across all 7 PrismDM themes.
 /// Completely static at rest so iPhone ProMotion drops cleanly to 1–10 Hz with zero continuous GPU wake-ups.
+/// Consolidates silk-wave ribbon blurs into 2 grouped Metal-cached passes inside `.drawingGroup(opaque: false)`.
 public struct PrismThemeBackdropView: View {
     @Environment(PrismThemeEngine.self) private var themeEngine
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -16,6 +19,22 @@ public struct PrismThemeBackdropView: View {
     public var body: some View {
         let tokens = overrideTokens ?? themeEngine.tokens
         let highContrast = colorSchemeContrast == .increased
+        PrismThemeBackdropCanvas(tokens: tokens, highContrast: highContrast)
+            .equatable()
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+    }
+}
+
+private struct PrismThemeBackdropCanvas: View, Equatable {
+    let tokens: PrismThemeTokens
+    let highContrast: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tokens.id == rhs.tokens.id && lhs.highContrast == rhs.highContrast
+    }
+
+    var body: some View {
         let baseScale: Double = tokens.isClassicStock ? 0.50 : (tokens.isLight ? 0.42 : 1.0)
         let glowScale: Double = highContrast ? baseScale * 0.55 : baseScale
 
@@ -73,123 +92,120 @@ public struct PrismThemeBackdropView: View {
                 .frame(width: w * 0.96, height: w * 0.96)
                 .position(x: w * 0.12, y: h * 0.88)
 
-                // Layer 3: Upper sweeping luminous silk-wave veil + neon filament
-                upperSilkVeilPath(w: w, h: h)
-                    .fill(
-                        LinearGradient(
-                            stops: [
-                                .init(color: tokens.ribbonPrimary.opacity(0.28 * glowScale), location: 0.0),
-                                .init(color: tokens.ribbonSecondary.opacity(0.24 * glowScale), location: 0.48),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            startPoint: UnitPoint(x: 0.85, y: 0.0),
-                            endPoint: UnitPoint(x: 0.15, y: 0.34)
+                // Layer 3: Grouped soft silk veils & mid-flank fold (single shared Gaussian blur pass)
+                ZStack {
+                    upperSilkVeilPath(w: w, h: h)
+                        .fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: tokens.ribbonPrimary.opacity(0.28 * glowScale), location: 0.0),
+                                    .init(color: tokens.ribbonSecondary.opacity(0.24 * glowScale), location: 0.48),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: UnitPoint(x: 0.85, y: 0.0),
+                                endPoint: UnitPoint(x: 0.15, y: 0.34)
+                            )
                         )
-                    )
-                    .blur(radius: 24)
 
-                upperSilkArcPath(w: w, h: h)
-                    .stroke(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(color: tokens.ribbonPrimary.opacity(0.55 * glowScale), location: 0.30),
-                                .init(color: tokens.glowAccent.opacity(0.70 * glowScale), location: 0.65),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        ),
-                        style: StrokeStyle(lineWidth: 16, lineCap: .round)
-                    )
-                    .blur(radius: 12)
+                    midSilkArcPath(w: w, h: h)
+                        .stroke(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: tokens.ribbonSecondary.opacity(0.46 * glowScale), location: 0.35),
+                                    .init(color: tokens.ribbonPrimary.opacity(0.30 * glowScale), location: 0.72),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            style: StrokeStyle(lineWidth: 26, lineCap: .round)
+                        )
 
+                    lowerSilkVeilPath(w: w, h: h)
+                        .fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: tokens.ribbonSecondary.opacity(0.30 * glowScale), location: 0.45),
+                                    .init(color: tokens.ribbonPrimary.opacity(0.26 * glowScale), location: 0.80),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: UnitPoint(x: 0.0, y: 0.78),
+                                endPoint: UnitPoint(x: 1.0, y: 0.98)
+                            )
+                        )
+                }
+                .blur(radius: 18)
+
+                // Layer 4: Grouped luminous silk glow arcs (single shared Gaussian blur pass)
+                ZStack {
+                    upperSilkArcPath(w: w, h: h)
+                        .stroke(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: tokens.ribbonPrimary.opacity(0.55 * glowScale), location: 0.30),
+                                    .init(color: tokens.glowAccent.opacity(0.70 * glowScale), location: 0.65),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            ),
+                            style: StrokeStyle(lineWidth: 15, lineCap: .round)
+                        )
+
+                    lowerSilkArcPath(w: w, h: h)
+                        .stroke(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: tokens.ribbonPrimary.opacity(0.52 * glowScale), location: 0.25),
+                                    .init(color: tokens.glowAccent.opacity(0.62 * glowScale), location: 0.68),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            ),
+                            style: StrokeStyle(lineWidth: 13, lineCap: .round)
+                        )
+                }
+                .blur(radius: 10)
+
+                // Layer 5: Crisp unblurred neon silk filaments (zero extra blur pass)
                 upperSilkArcPath(w: w, h: h)
                     .stroke(
                         LinearGradient(
                             stops: [
                                 .init(color: .clear, location: 0.04),
-                                .init(color: tokens.glowAccent.opacity(0.75 * glowScale), location: 0.36),
-                                .init(color: tokens.secondaryAccent.opacity(0.90 * glowScale), location: 0.68),
+                                .init(color: tokens.glowAccent.opacity(0.68 * glowScale), location: 0.36),
+                                .init(color: tokens.secondaryAccent.opacity(0.82 * glowScale), location: 0.68),
                                 .init(color: .clear, location: 0.96),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        ),
-                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
-                    )
-                    .blur(radius: 1.8)
-
-                // Layer 4: Mid-flank secondary silk fold for volumetric card depth
-                midSilkArcPath(w: w, h: h)
-                    .stroke(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(color: tokens.ribbonSecondary.opacity(0.48 * glowScale), location: 0.35),
-                                .init(color: tokens.ribbonPrimary.opacity(0.32 * glowScale), location: 0.72),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        style: StrokeStyle(lineWidth: 28, lineCap: .round)
-                    )
-                    .blur(radius: 22)
-
-                // Layer 5: Lower cradle silk-wave ribbon behind search bar & dock
-                lowerSilkVeilPath(w: w, h: h)
-                    .fill(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(color: tokens.ribbonSecondary.opacity(0.30 * glowScale), location: 0.45),
-                                .init(color: tokens.ribbonPrimary.opacity(0.26 * glowScale), location: 0.80),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            startPoint: UnitPoint(x: 0.0, y: 0.78),
-                            endPoint: UnitPoint(x: 1.0, y: 0.98)
-                        )
-                    )
-                    .blur(radius: 22)
-
-                lowerSilkArcPath(w: w, h: h)
-                    .stroke(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(color: tokens.ribbonPrimary.opacity(0.52 * glowScale), location: 0.25),
-                                .init(color: tokens.glowAccent.opacity(0.62 * glowScale), location: 0.68),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        ),
-                        style: StrokeStyle(lineWidth: 14, lineCap: .round)
-                    )
-                    .blur(radius: 12)
-
-                lowerSilkArcPath(w: w, h: h)
-                    .stroke(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.06),
-                                .init(color: tokens.glowAccent.opacity(0.68 * glowScale), location: 0.32),
-                                .init(color: tokens.secondaryAccent.opacity(0.82 * glowScale), location: 0.72),
-                                .init(color: .clear, location: 0.95),
                             ],
                             startPoint: .leading,
                             endPoint: .trailing
                         ),
                         style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
                     )
-                    .blur(radius: 1.6)
+
+                lowerSilkArcPath(w: w, h: h)
+                    .stroke(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.06),
+                                .init(color: tokens.glowAccent.opacity(0.62 * glowScale), location: 0.32),
+                                .init(color: tokens.secondaryAccent.opacity(0.76 * glowScale), location: 0.72),
+                                .init(color: .clear, location: 0.95),
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        ),
+                        style: StrokeStyle(lineWidth: 1.6, lineCap: .round)
+                    )
             }
             .clipped()
-            .drawingGroup()
+            .drawingGroup(opaque: false)
         }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
     }
 
     private func upperSilkArcPath(w: CGFloat, h: CGFloat) -> Path {
@@ -445,11 +461,12 @@ public struct PrismLogoEmblemView: View {
                         style: StrokeStyle(lineWidth: max(0.8, size * 0.02), lineJoin: .round)
                     )
                 }
+                .drawingGroup(opaque: false)
             }
             .frame(width: size, height: size)
             .shadow(
-                color: tokens.glowAccent.opacity(isLight ? 0.25 : 0.55),
-                radius: size * 0.18,
+                color: tokens.glowAccent.opacity(isLight ? 0.22 : 0.42),
+                radius: size * 0.12,
                 y: 0
             )
         }
@@ -564,7 +581,7 @@ public struct PrismAlpineWallpaperView: View {
                 }
             }
             .clipped()
-            .drawingGroup()
+            .drawingGroup(opaque: false)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -589,8 +606,8 @@ private struct PrismCardBottomGlowOverlay: View {
                 // Soft elliptical luminous light pool rising from the bottom rim
                 RadialGradient(
                     colors: [
-                        tokens.glowAccent.opacity(0.38 * intensity),
-                        tokens.ribbonPrimary.opacity(0.20 * intensity),
+                        tokens.glowAccent.opacity(0.36 * intensity),
+                        tokens.ribbonPrimary.opacity(0.18 * intensity),
                         .clear,
                     ],
                     center: UnitPoint(x: 0.5, y: 1.06),
@@ -598,7 +615,7 @@ private struct PrismCardBottomGlowOverlay: View {
                     endRadius: max(w * 0.58, 90)
                 )
 
-                // Sweeping curved silk highlight arc along the bottom edge
+                // Sweeping curved silk highlight arc along the bottom edge (single light blur cached via drawingGroup)
                 Path { p in
                     p.move(to: CGPoint(x: -w * 0.04, y: h * 0.94))
                     p.addCurve(
@@ -611,18 +628,18 @@ private struct PrismCardBottomGlowOverlay: View {
                     LinearGradient(
                         stops: [
                             .init(color: .clear, location: 0.0),
-                            .init(color: tokens.glowAccent.opacity(0.65 * intensity), location: 0.25),
-                            .init(color: tokens.secondaryAccent.opacity(0.85 * intensity), location: 0.72),
+                            .init(color: tokens.glowAccent.opacity(0.62 * intensity), location: 0.25),
+                            .init(color: tokens.secondaryAccent.opacity(0.80 * intensity), location: 0.72),
                             .init(color: .clear, location: 1.0),
                         ],
                         startPoint: .leading,
                         endPoint: .trailing
                     ),
-                    style: StrokeStyle(lineWidth: 10, lineCap: .round)
+                    style: StrokeStyle(lineWidth: 9, lineCap: .round)
                 )
-                .blur(radius: 8)
+                .blur(radius: 6)
 
-                // Crisp luminous hairline core along the curved bottom wave
+                // Crisp unblurred luminous hairline core along the curved bottom wave
                 Path { p in
                     p.move(to: CGPoint(x: -w * 0.02, y: h * 0.95))
                     p.addCurve(
@@ -635,18 +652,18 @@ private struct PrismCardBottomGlowOverlay: View {
                     LinearGradient(
                         stops: [
                             .init(color: .clear, location: 0.04),
-                            .init(color: tokens.secondaryAccent.opacity(0.75 * intensity), location: 0.30),
-                            .init(color: Color.white.opacity(0.65 * intensity), location: 0.74),
+                            .init(color: tokens.secondaryAccent.opacity(0.70 * intensity), location: 0.30),
+                            .init(color: Color.white.opacity(0.58 * intensity), location: 0.74),
                             .init(color: .clear, location: 0.98),
                         ],
                         startPoint: .leading,
                         endPoint: .trailing
                     ),
-                    style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
+                    style: StrokeStyle(lineWidth: 1.3, lineCap: .round)
                 )
-                .blur(radius: 1.0)
             }
             .clipShape(shape)
+            .drawingGroup(opaque: false)
         }
         .allowsHitTesting(false)
     }
@@ -734,7 +751,6 @@ private struct PrismGlassCardModifier: ViewModifier {
                             endPoint: .bottom
                         )
                         .clipShape(shape)
-                        .allowsHitTesting(false)
 
                         if bottomGlow {
                             PrismCardBottomGlowOverlay(tokens: tokens, cornerRadius: cornerRadius)
@@ -745,13 +761,14 @@ private struct PrismGlassCardModifier: ViewModifier {
                             lineWidth: (prominent || bottomGlow) ? 1.25 : 0.95
                         )
                     }
+                    .allowsHitTesting(false)
                 }
                 .shadow(
                     color: (prominent || bottomGlow)
-                        ? tokens.glowAccent.opacity(tokens.isLight ? 0.14 : 0.24)
-                        : tokens.canvasEdge.opacity(tokens.isLight ? 0.10 : 0.30),
-                    radius: bottomGlow ? 14 : (prominent ? 10 : 8),
-                    y: bottomGlow ? 5 : 2
+                        ? tokens.glowAccent.opacity(tokens.isLight ? 0.12 : 0.22)
+                        : tokens.canvasEdge.opacity(tokens.isLight ? 0.08 : 0.22),
+                    radius: bottomGlow ? 10 : (prominent ? 7 : 4),
+                    y: bottomGlow ? 3 : 2
                 )
         }
     }
@@ -769,7 +786,12 @@ private struct PrismGlassPillModifier: ViewModifier {
         let tokens = themeEngine.tokens
         let highContrast = colorSchemeContrast == .increased
         let useSolidFallback = reduceTransparency || highContrast || themeEngine.isLowPowerModeEnabled
-        let tintColor = prominent ? tokens.accent : tokens.glassTint.opacity(tokens.glassAlpha)
+        let pillTintAlpha = tokens.isLight
+            ? min(tokens.glassAlpha, 0.58)
+            : min(tokens.glassAlpha * 0.78, 0.54)
+        let tintColor = prominent
+            ? tokens.accent.opacity(tokens.isLight ? 0.88 : 0.84)
+            : tokens.glassTint.opacity(pillTintAlpha)
 
         if useSolidFallback {
             content
@@ -784,14 +806,16 @@ private struct PrismGlassPillModifier: ViewModifier {
                 )
         } else {
             let borderGradient = LinearGradient(
-                colors: prominent
+                stops: prominent
                     ? [
-                        tokens.secondaryAccent.opacity(0.95),
-                        tokens.glowAccent.opacity(0.95),
+                        .init(color: Color.white.opacity(tokens.isLight ? 0.55 : 0.35), location: 0.0),
+                        .init(color: tokens.secondaryAccent.opacity(0.95), location: 0.45),
+                        .init(color: tokens.glowAccent.opacity(0.95), location: 1.0),
                     ]
                     : [
-                        tokens.glassStroke,
-                        tokens.cardRimGlow.opacity(0.85),
+                        .init(color: tokens.isLight ? Color.white.opacity(0.80) : tokens.sheen.opacity(0.36), location: 0.0),
+                        .init(color: tokens.glassStroke, location: 0.45),
+                        .init(color: tokens.cardRimGlow.opacity(0.75), location: 1.0),
                     ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -802,17 +826,37 @@ private struct PrismGlassPillModifier: ViewModifier {
                     interactive ? .regular.tint(tintColor).interactive() : .regular.tint(tintColor),
                     in: .capsule
                 )
-                .overlay(
-                    Capsule().strokeBorder(
-                        borderGradient,
-                        lineWidth: prominent ? 1.35 : 1.0
-                    )
-                )
+                .overlay {
+                    ZStack {
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    stops: [
+                                        .init(
+                                            color: tokens.sheen.opacity(
+                                                prominent ? 0.18 : (tokens.isLight ? 0.30 : 0.12)
+                                            ),
+                                            location: 0.0
+                                        ),
+                                        .init(color: .clear, location: 0.46),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+
+                        Capsule().strokeBorder(
+                            borderGradient,
+                            lineWidth: prominent ? 1.3 : 1.0
+                        )
+                    }
+                    .allowsHitTesting(false)
+                }
                 .shadow(
                     color: prominent
-                        ? tokens.glowAccent.opacity(tokens.isLight ? 0.24 : 0.45)
-                        : tokens.glowAccent.opacity(tokens.isLight ? 0.06 : 0.16),
-                    radius: prominent ? 11 : 6,
+                        ? tokens.glowAccent.opacity(tokens.isLight ? 0.22 : 0.38)
+                        : Color.black.opacity(tokens.isLight ? 0.08 : 0.20),
+                    radius: prominent ? 8 : 4,
                     y: prominent ? 2 : 1
                 )
         }
@@ -834,28 +878,61 @@ private struct PrismGlassCircleButtonModifier: ViewModifier {
         let highContrast = colorSchemeContrast == .increased
         let useSolidFallback = reduceTransparency || highContrast || themeEngine.isLowPowerModeEnabled
         let isAccented = prominent || active
-        let tintColor = prominent
-            ? tokens.accent
-            : (active ? tokens.activePill.opacity(0.78) : tokens.glassTint.opacity(tokens.glassAlpha))
+
+        // Lighter, refined translucent tint so iOS 26 Liquid Glass refraction shines through
+        // instead of flattening into a matte dark gray disc over light webpages.
+        let defaultTintAlpha: Double = tokens.isLight
+            ? 0.54
+            : min(tokens.glassAlpha * 0.66, 0.46)
+        let tintColor: Color = prominent
+            ? tokens.accent.opacity(tokens.isLight ? 0.86 : 0.80)
+            : (active
+                ? tokens.activePill.opacity(tokens.isLight ? 0.64 : 0.58)
+                : tokens.glassTint.opacity(defaultTintAlpha))
 
         if useSolidFallback {
             content
                 .frame(width: size, height: size)
-                .background(prominent ? tokens.accent : tokens.elevatedSurface, in: Circle())
+                .background {
+                    Circle()
+                        .fill(prominent ? tokens.accent : tokens.elevatedSurface)
+                        .overlay {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: tokens.sheen.opacity(tokens.isLight ? 0.32 : 0.12), location: 0.0),
+                                            .init(color: .clear, location: 0.52),
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        }
+                }
                 .overlay(
                     Circle().strokeBorder(
                         isAccented
                             ? tokens.glowAccent.opacity(highContrast ? 0.95 : 0.85)
-                            : tokens.glassStroke,
-                        lineWidth: highContrast ? 1.5 : (isAccented ? 1.35 : 0.95)
+                            : tokens.cardRimGlow.opacity(highContrast ? 0.85 : 0.65),
+                        lineWidth: highContrast ? 1.5 : (isAccented ? 1.35 : 1.0)
                     )
                 )
                 .contentShape(Circle())
+                .animation(.snappy(duration: 0.18), value: active)
         } else {
             let rimGradient = LinearGradient(
-                colors: isAccented
-                    ? [tokens.secondaryAccent.opacity(0.95), tokens.glowAccent]
-                    : [tokens.glassStroke, tokens.cardRimGlow.opacity(0.65)],
+                stops: isAccented
+                    ? [
+                        .init(color: Color.white.opacity(tokens.isLight ? 0.65 : 0.45), location: 0.0),
+                        .init(color: tokens.secondaryAccent.opacity(0.95), location: 0.38),
+                        .init(color: tokens.glowAccent, location: 1.0),
+                    ]
+                    : [
+                        .init(color: tokens.isLight ? Color.white.opacity(0.88) : tokens.sheen.opacity(0.45), location: 0.0),
+                        .init(color: tokens.glassStroke, location: 0.44),
+                        .init(color: tokens.cardRimGlow.opacity(tokens.isLight ? 0.52 : 0.72), location: 1.0),
+                    ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -866,20 +943,46 @@ private struct PrismGlassCircleButtonModifier: ViewModifier {
                     interactive ? .regular.tint(tintColor).interactive() : .regular.tint(tintColor),
                     in: .circle
                 )
-                .overlay(
-                    Circle().strokeBorder(
-                        rimGradient,
-                        lineWidth: isAccented ? 1.45 : 0.95
-                    )
-                )
+                .overlay {
+                    ZStack {
+                        // Luminous top-left specular crescent & subtle bottom-right theme reflection
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    stops: [
+                                        .init(
+                                            color: tokens.sheen.opacity(
+                                                isAccented ? 0.24 : (tokens.isLight ? 0.38 : 0.18)
+                                            ),
+                                            location: 0.0
+                                        ),
+                                        .init(color: .clear, location: 0.48),
+                                        .init(
+                                            color: tokens.cardRimGlow.opacity(isAccented ? 0.22 : 0.12),
+                                            location: 1.0
+                                        ),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+
+                        Circle().strokeBorder(
+                            rimGradient,
+                            lineWidth: isAccented ? 1.4 : 1.05
+                        )
+                    }
+                    .allowsHitTesting(false)
+                }
                 .shadow(
                     color: isAccented
-                        ? tokens.glowAccent.opacity(tokens.isLight ? 0.24 : 0.48)
-                        : .clear,
-                    radius: isAccented ? 12 : 0,
-                    y: isAccented ? 2 : 0
+                        ? tokens.glowAccent.opacity(tokens.isLight ? 0.22 : 0.38)
+                        : Color.black.opacity(tokens.isLight ? 0.10 : 0.22),
+                    radius: isAccented ? 8 : 5,
+                    y: 2
                 )
                 .contentShape(Circle())
+                .animation(.snappy(duration: 0.18), value: active)
         }
     }
 }
