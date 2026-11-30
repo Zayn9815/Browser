@@ -59,6 +59,7 @@ public protocol AdBlockRuleProviding: AnyObject {
         allowlistedHosts: Set<String>,
         enabledSourceLists: Set<String>
     ) async
+    func clearGeneration(for userContentController: WKUserContentController)
 }
 
 public enum AdBlockManifestLoader: Sendable {

@@ -109,10 +109,14 @@
                     const cloned = response.clone();
                     const json = await cloned.json();
                     pruneAds(json, 0);
+                    const headers = new Headers(response.headers);
+                    headers.delete('content-length');
+                    headers.delete('content-encoding');
+                    headers.set('content-type', 'application/json; charset=utf-8');
                     return new Response(JSON.stringify(json), {
                         status: response.status,
                         statusText: response.statusText,
-                        headers: response.headers,
+                        headers,
                     });
                 } catch (_) {
                     return response;
@@ -147,10 +151,22 @@
     definePrunedGlobal('ytInitialPlayerResponse');
     definePrunedGlobal('ytInitialData');
 
-    // 4. Inject cosmetic CSS hiding ad overlays and promoted cards
+    // 4. Inject/remove cosmetic CSS hiding ad overlays and promoted cards
     const STYLE_ID = 'prism-yt-ad-shield-css';
+
+    function removeCosmeticCSS() {
+        const existing = document.getElementById(STYLE_ID);
+        if (existing && existing.parentNode) {
+            existing.parentNode.removeChild(existing);
+        }
+    }
+
     function ensureCosmeticCSS() {
-        if (!isEnabled() || document.getElementById(STYLE_ID)) return;
+        if (!isEnabled()) {
+            removeCosmeticCSS();
+            return;
+        }
+        if (document.getElementById(STYLE_ID)) return;
         const style = document.createElement('style');
         style.id = STYLE_ID;
         style.textContent = `
@@ -182,11 +198,29 @@
         (document.head || document.documentElement).appendChild(style);
     }
 
-    // 5. Event-driven zero-polling MutationObserver to auto-skip any fallback ad playback
+    // 5. Event-driven rAF-throttled MutationObserver targeting #movie_player once mounted
     let savedUserMuted = null;
+    let observedPlayer = null;
+    let playerObserver = null;
+    let mountObserver = null;
+    let rafScheduled = false;
+
+    function restoreSavedMuteIfNeeded() {
+        if (savedUserMuted === null) return;
+        const player = document.querySelector('#movie_player, .html5-video-player');
+        const video = (player && player.querySelector('video')) || document.querySelector('video');
+        if (video) {
+            video.muted = savedUserMuted;
+        }
+        savedUserMuted = null;
+    }
 
     function handlePlayerAdState() {
-        if (!isEnabled()) return;
+        if (!isEnabled()) {
+            removeCosmeticCSS();
+            restoreSavedMuteIfNeeded();
+            return;
+        }
         const player = document.querySelector('#movie_player, .html5-video-player');
         if (!player) return;
 
@@ -220,24 +254,80 @@
         }
     }
 
-    function startObserver() {
-        ensureCosmeticCSS();
-        handlePlayerAdState();
-
-        const target = document.documentElement || document.body;
-        if (!target) return;
-
-        const observer = new MutationObserver(() => {
-            if (!isEnabled()) return;
-            ensureCosmeticCSS();
-            handlePlayerAdState();
+    function ensureMountObserver() {
+        if (mountObserver) return;
+        const root = document.documentElement || document.body;
+        if (!root) return;
+        mountObserver = new MutationObserver(() => {
+            scheduleSync();
         });
-        observer.observe(target, {
+        mountObserver.observe(root, {
             childList: true,
             subtree: true,
+        });
+    }
+
+    function attachPlayerObserverIfMounted() {
+        const player = document.querySelector('#movie_player, .html5-video-player');
+        if (player && player === observedPlayer && player.isConnected) {
+            return true;
+        }
+        if (playerObserver) {
+            playerObserver.disconnect();
+            playerObserver = null;
+        }
+        observedPlayer = null;
+
+        if (!player) {
+            ensureMountObserver();
+            return false;
+        }
+
+        observedPlayer = player;
+        playerObserver = new MutationObserver(() => {
+            scheduleSync();
+        });
+        playerObserver.observe(player, {
             attributes: true,
             attributeFilter: ['class'],
+            subtree: false,
         });
+
+        if (mountObserver) {
+            mountObserver.disconnect();
+            mountObserver = null;
+        }
+        return true;
+    }
+
+    function syncShieldState() {
+        if (!isEnabled()) {
+            removeCosmeticCSS();
+            restoreSavedMuteIfNeeded();
+            return;
+        }
+        ensureCosmeticCSS();
+        attachPlayerObserverIfMounted();
+        handlePlayerAdState();
+    }
+
+    function scheduleSync() {
+        if (rafScheduled) return;
+        rafScheduled = true;
+        const raf = typeof window.requestAnimationFrame === 'function'
+            ? window.requestAnimationFrame.bind(window)
+            : (cb) => setTimeout(cb, 16);
+        raf(() => {
+            rafScheduled = false;
+            syncShieldState();
+        });
+    }
+
+    window.__prismSyncYouTubeAdShield = syncShieldState;
+
+    function startObserver() {
+        syncShieldState();
+        window.addEventListener('yt-navigate-finish', scheduleSync);
     }
 
     if (document.readyState === 'loading') {

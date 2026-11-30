@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import Observation
 import WebKit
@@ -8,6 +7,8 @@ public enum AdBlockCompilerError: LocalizedError, Sendable {
     case shardMissing(String)
     case shardRuleCeilingExceeded(identifier: String, count: Int)
     case invalidAllowlistJSON
+    case ruleListStoreUnavailable
+    case compilationFailed(identifier: String)
 
     public var errorDescription: String? {
         switch self {
@@ -19,6 +20,10 @@ public enum AdBlockCompilerError: LocalizedError, Sendable {
             return "AdBlock shard \(identifier) has \(count) rules, exceeding WebKit's 150,000 rule ceiling."
         case .invalidAllowlistJSON:
             return "Unable to encode per-site allowlist JSON."
+        case .ruleListStoreUnavailable:
+            return "WebKit content rule list store is unavailable."
+        case .compilationFailed(let identifier):
+            return "Failed to compile AdBlock rule list shard: \(identifier)"
         }
     }
 }
@@ -38,9 +43,11 @@ public final class AdBlockRuleCompiler: AdBlockRuleProviding {
 
     private let bundle: Bundle
     private var compiledBaseShards: [(sourceList: String, list: WKContentRuleList)] = []
-    private var cachedAllowlistKey: String?
-    private var cachedAllowlistRuleList: WKContentRuleList?
     private var preparationTask: Task<[(sourceList: String, list: WKContentRuleList)], Error>?
+    private var didCleanupOrphanedAllowlists = false
+
+    private var controllerApplyGenerations: [ObjectIdentifier: Int] = [:]
+    private var attachedListsByController: [ObjectIdentifier: [WKContentRuleList]] = [:]
 
     public init(bundle: Bundle = .main) {
         self.bundle = bundle
@@ -57,6 +64,7 @@ public final class AdBlockRuleCompiler: AdBlockRuleProviding {
         allowlistedHosts: Set<String> = [],
         enabledSourceLists: Set<String>
     ) async throws -> [WKContentRuleList] {
+        _ = allowlistedHosts
         let baseEntries: [(sourceList: String, list: WKContentRuleList)]
         if !compiledBaseShards.isEmpty {
             baseEntries = compiledBaseShards
@@ -80,16 +88,13 @@ public final class AdBlockRuleCompiler: AdBlockRuleProviding {
         }
 
         let normalizedSources = Set(enabledSourceLists.map { $0.lowercased() })
-        var combined = baseEntries
+        let filtered = baseEntries
             .filter { normalizedSources.contains($0.sourceList.lowercased()) }
             .map(\.list)
 
-        if !combined.isEmpty, let allowlist = try await compileAllowlistIfNeeded(hosts: allowlistedHosts) {
-            combined.append(allowlist)
-        }
-        compiledRuleLists = combined
+        compiledRuleLists = filtered
         isReady = true
-        return combined
+        return filtered
     }
 
     public func apply(
@@ -111,13 +116,20 @@ public final class AdBlockRuleCompiler: AdBlockRuleProviding {
         allowlistedHosts: Set<String>,
         enabledSourceLists: Set<String>
     ) async {
-        userContentController.removeAllContentRuleLists()
+        let controllerKey = ObjectIdentifier(userContentController)
+        let generation = (controllerApplyGenerations[controllerKey] ?? 0) + 1
+        controllerApplyGenerations[controllerKey] = generation
 
-        if allowlistedHosts.contains("*") || enabledSourceLists.isEmpty {
-            return
+        // Remove only AdBlock's previously attached rule lists so Extension DNR lists survive
+        if let previouslyAttached = attachedListsByController.removeValue(forKey: controllerKey) {
+            for list in previouslyAttached {
+                userContentController.remove(list)
+            }
         }
 
-        if let host = siteHost?.lowercased(), allowlistedHosts.contains(host) {
+        if allowlistedHosts.contains("*")
+            || enabledSourceLists.isEmpty
+            || Self.isHostAllowlisted(siteHost, in: allowlistedHosts) {
             return
         }
 
@@ -126,40 +138,63 @@ public final class AdBlockRuleCompiler: AdBlockRuleProviding {
                 allowlistedHosts: allowlistedHosts,
                 enabledSourceLists: enabledSourceLists
             )
+            guard controllerApplyGenerations[controllerKey] == generation else {
+                return
+            }
             for list in lists {
                 userContentController.add(list)
             }
+            attachedListsByController[controllerKey] = lists
         } catch {
             lastErrorMessage = error.localizedDescription
         }
     }
 
-    /// Generates valid WebKit `ignore-previous-rules` JSON for allowlisted hosts.
-    public static func makeAllowlistJSON(for hosts: Set<String>) throws -> String {
-        let normalized = hosts
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            .filter { !$0.isEmpty && $0.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value <= 0x7E } }
-            .sorted()
+    public func clearGeneration(for userContentController: WKUserContentController) {
+        let controllerKey = ObjectIdentifier(userContentController)
+        controllerApplyGenerations.removeValue(forKey: controllerKey)
+        attachedListsByController.removeValue(forKey: controllerKey)
+    }
 
-        guard !normalized.isEmpty else {
-            return "[]"
+    /// Subdomain-aware allowlist matching (`example.com` matches `example.com` and `sub.example.com`,
+    /// but does not match `notexample.com`).
+    public static func isHostAllowlisted(_ siteHost: String?, in allowlistedHosts: Set<String>) -> Bool {
+        if allowlistedHosts.contains("*") {
+            return true
+        }
+        guard let host = siteHost?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        for rawEntry in allowlistedHosts {
+            let entry = rawEntry.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !entry.isEmpty else { continue }
+            if host == entry || host.hasSuffix(".\(entry)") {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// One-time cleanup removing legacy `prism_allowlist_*` rule lists from `WKContentRuleListStore`.
+    public func cleanupOrphanedAllowlistRuleLists() async {
+        guard !didCleanupOrphanedAllowlists else { return }
+        didCleanupOrphanedAllowlists = true
+        guard let store = WKContentRuleListStore.default() else { return }
+
+        let identifiers: [String] = await withCheckedContinuation { continuation in
+            store.getAvailableContentRuleListIdentifiers { ids in
+                continuation.resume(returning: ids ?? [])
+            }
         }
 
-        let rules: [[String: Any]] = [[
-            "trigger": [
-                "url-filter": ".*",
-                "if-domain": normalized.map { "*\($0)" },
-            ],
-            "action": [
-                "type": "ignore-previous-rules",
-            ],
-        ]]
-
-        let data = try JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys])
-        guard let string = String(data: data, encoding: .utf8) else {
-            throw AdBlockCompilerError.invalidAllowlistJSON
+        for identifier in identifiers where identifier.hasPrefix("prism_allowlist_") {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                store.removeContentRuleList(forIdentifier: identifier) { _ in
+                    continuation.resume()
+                }
+            }
         }
-        return string
     }
 
     public static func validateManifest(_ manifest: AdBlockManifest) throws {
@@ -186,7 +221,12 @@ public final class AdBlockRuleCompiler: AdBlockRuleProviding {
         try Self.validateManifest(manifest)
         loadedManifest = manifest
 
-        let store = WKContentRuleListStore.default()!
+        guard let store = WKContentRuleListStore.default() else {
+            throw AdBlockCompilerError.ruleListStoreUnavailable
+        }
+
+        await cleanupOrphanedAllowlistRuleLists()
+
         var results: [(sourceList: String, list: WKContentRuleList)] = []
         var activeRuleCount = 0
 
@@ -217,40 +257,6 @@ public final class AdBlockRuleCompiler: AdBlockRuleProviding {
         return results
     }
 
-    private func compileAllowlistIfNeeded(hosts: Set<String>) async throws -> WKContentRuleList? {
-        let sorted = hosts
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            .filter { !$0.isEmpty }
-            .sorted()
-
-        guard !sorted.isEmpty else {
-            cachedAllowlistKey = nil
-            cachedAllowlistRuleList = nil
-            return nil
-        }
-
-        let joined = sorted.joined(separator: ",")
-        let digest = SHA256.hash(data: Data(joined.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-        let identifier = "prism_allowlist_\(digest)"
-
-        if cachedAllowlistKey == identifier, let cachedAllowlistRuleList {
-            return cachedAllowlistRuleList
-        }
-
-        let store = WKContentRuleListStore.default()!
-        if let existing = await lookupRuleList(identifier: identifier, in: store) {
-            cachedAllowlistKey = identifier
-            cachedAllowlistRuleList = existing
-            return existing
-        }
-
-        let json = try Self.makeAllowlistJSON(for: Set(sorted))
-        let compiled = try await compileRuleList(identifier: identifier, json: json, in: store)
-        cachedAllowlistKey = identifier
-        cachedAllowlistRuleList = compiled
-        return compiled
-    }
-
     private func lookupRuleList(identifier: String, in store: WKContentRuleListStore) async -> WKContentRuleList? {
         await withCheckedContinuation { continuation in
             store.lookUpContentRuleList(forIdentifier: identifier) { list, _ in
@@ -268,7 +274,7 @@ public final class AdBlockRuleCompiler: AdBlockRuleProviding {
             forIdentifier: identifier,
             encodedContentRuleList: json
         ) else {
-            throw AdBlockCompilerError.invalidAllowlistJSON
+            throw AdBlockCompilerError.compilationFailed(identifier: identifier)
         }
         return list
     }
