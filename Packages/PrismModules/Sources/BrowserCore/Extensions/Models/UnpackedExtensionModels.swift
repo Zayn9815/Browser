@@ -7,12 +7,6 @@ public enum ExtensionInstallSource: String, Codable, Sendable, Equatable {
     case localArchive
 }
 
-public enum ExtensionRunAt: String, Codable, Sendable, Equatable {
-    case documentStart = "document_start"
-    case documentEnd = "document_end"
-    case documentIdle = "document_idle"
-}
-
 public struct ExtensionContentScriptManifest: Codable, Sendable, Equatable {
     public var matches: [String]
     public var excludeMatches: [String]?

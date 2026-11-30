@@ -288,9 +288,13 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                 sessionStore: store.devToolsStore,
                 settings: Binding(
                     get: { store.settings },
-                    set: { newSettings in
-                        store.settings = newSettings
+                    set: { newValue in
+                        store.settings = newValue
                         store.settings.save()
+                        store.devToolsStore.preserveLogsOnNavigate = newValue.devToolsPreserveLogsOnNavigate
+                        store.webViewPool.applyDeveloperModeEnabled(
+                            newValue.developerModeEnabled || newValue.webInspectorEnabled
+                        )
                     }
                 ),
                 onReloadPage: {
@@ -300,9 +304,27 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
             .prismThemedSheetChrome()
 
         case .extensionCodeEditor(let extID):
+            let matchedExt = store.extensionCoordinator.extensions.first(where: { $0.id == extID })
+            let record = UnpackedExtensionRecord(
+                id: extID,
+                name: matchedExt?.name ?? extID,
+                version: matchedExt?.version ?? "1.0.0",
+                description: matchedExt?.description ?? "",
+                isEnabled: matchedExt?.isEnabled ?? true,
+                source: .localArchive
+            )
             ExtensionCodeEditorSheet(
-                coordinator: store.extensionCoordinator,
-                extensionID: extID
+                extensionRecord: record,
+                onSaveAndHotReload: { updated in
+                    var mutable = updated
+                    let webViews = store.tabs.compactMap { store.webViewPool.existingWebView(for: $0.id) }
+                    let result = await ExtensionHotReloader.shared.hotReload(
+                        extensionRecord: &mutable,
+                        liveWebViews: webViews
+                    )
+                    await store.extensionCoordinator.syncUnpackedExtensions()
+                    return result
+                }
             )
             .prismThemedSheetChrome()
         }
