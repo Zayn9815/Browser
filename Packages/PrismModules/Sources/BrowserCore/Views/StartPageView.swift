@@ -17,6 +17,8 @@ public struct StartPageView: View {
     @State private var editingShortcut: StartPageShortcut?
     @State private var draftTitle = ""
     @State private var draftURL = ""
+    @State private var showResetShortcutsConfirm = false
+    @State private var dropTargetShortcutID: UUID?
 
     private let shortcutColumns = [
         GridItem(.flexible(), spacing: 14),
@@ -59,8 +61,8 @@ public struct StartPageView: View {
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, isTopBarMode ? 84 : 22)
-                .padding(.bottom, isTopBarMode ? 64 : 132)
+                .padding(.top, isTopBarMode ? 20 : 22)
+                .padding(.bottom, 32)
             }
             .scrollIndicators(.hidden)
         }
@@ -135,20 +137,6 @@ public struct StartPageView: View {
 
                 Spacer()
 
-                if isEditingShortcuts {
-                    Button {
-                        draftTitle = ""
-                        draftURL = ""
-                        showAddShortcutSheet = true
-                    } label: {
-                        Label("Add", systemImage: "plus")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(tokens.accent)
-                    }
-                    .buttonStyle(.borderless)
-                    .padding(.trailing, 8)
-                }
-
                 Button(isEditingShortcuts ? "Done" : "Edit") {
                     withAnimation(.snappy(duration: 0.22)) {
                         isEditingShortcuts.toggle()
@@ -156,6 +144,8 @@ public struct StartPageView: View {
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(tokens.accent)
+                .frame(minWidth: 44, minHeight: 36, alignment: .trailing)
+                .contentShape(Rectangle())
                 .buttonStyle(.borderless)
             }
 
@@ -195,6 +185,7 @@ public struct StartPageView: View {
 
     private func shortcutTile(shortcut: StartPageShortcut, index: Int, tokens: PrismThemeTokens) -> some View {
         let cachedImage = store.shortcutStore.cachedFaviconsByHost[shortcut.host]
+        let isDropTargeted = dropTargetShortcutID == shortcut.id
         return ZStack(alignment: .topTrailing) {
             Button {
                 if isEditingShortcuts {
@@ -226,6 +217,10 @@ public struct StartPageView: View {
                     }
                     .frame(width: 60, height: 60)
                     .prismGlassCard(cornerRadius: 16)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(isDropTargeted ? tokens.accent : Color.clear, lineWidth: 2)
+                    )
 
                     Text(shortcut.title)
                         .font(.caption2.weight(.semibold))
@@ -291,11 +286,31 @@ public struct StartPageView: View {
                     Image(systemName: "minus.circle.fill")
                         .font(.subheadline)
                         .foregroundStyle(.white, tokens.destructive)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .offset(x: 2, y: -4)
+                .offset(x: 10, y: -12)
+                .accessibilityLabel("Remove \(shortcut.title)")
+            }
+        }
+        .draggable(shortcut.id.uuidString)
+        .dropDestination(for: String.self) { items, _ in
+            guard let raw = items.first,
+                  let sourceID = UUID(uuidString: raw),
+                  sourceID != shortcut.id else {
+                return false
+            }
+            withAnimation(.snappy) {
+                store.shortcutStore.moveShortcut(from: sourceID, to: shortcut.id)
+            }
+            dropTargetShortcutID = nil
+            return true
+        } isTargeted: { targeted in
+            if targeted {
+                dropTargetShortcutID = shortcut.id
+            } else if dropTargetShortcutID == shortcut.id {
+                dropTargetShortcutID = nil
             }
         }
     }
@@ -309,7 +324,7 @@ public struct StartPageView: View {
                 .foregroundStyle(tokens.primaryText)
 
             Button {
-                onOpenSettings?()
+                store.presentSheet(.siteMenu)
             } label: {
                 HStack(spacing: 14) {
                     HStack(spacing: 6) {
@@ -341,7 +356,11 @@ public struct StartPageView: View {
                         }
                     }
 
-                    Spacer(minLength: 0)
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tokens.secondaryText)
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -349,6 +368,8 @@ public struct StartPageView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel("Privacy Report")
+            .accessibilityHint("Opens Shield and Site Controls")
         }
     }
 
@@ -364,10 +385,10 @@ public struct StartPageView: View {
                 quickActionTile(title: "Downloads", icon: "arrow.down.circle.fill", tokens: tokens, action: onOpenDownloads)
                 quickActionTile(title: "Vault", icon: "lock.doc.fill", tokens: tokens, action: onOpenVault)
                 quickActionTile(title: "Library", icon: "books.vertical.fill", tokens: tokens) {
-                    store.isBookmarksHistoryPresented = true
+                    store.presentSheet(.bookmarksHistory)
                 }
                 quickActionTile(title: "Scan QR", icon: "qrcode.viewfinder", tokens: tokens) {
-                    store.isQRScannerPresented = true
+                    store.presentSheet(.qrScanner)
                 }
             }
         }
@@ -407,7 +428,7 @@ public struct StartPageView: View {
                     .foregroundStyle(tokens.primaryText)
                 Spacer()
                 Button("Show All") {
-                    store.isBookmarksHistoryPresented = true
+                    store.presentSheet(.bookmarksHistory)
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(tokens.accent)
@@ -458,8 +479,7 @@ public struct StartPageView: View {
                 if isEditingExisting {
                     Section {
                         Button("Reset All Shortcuts to Defaults", role: .destructive) {
-                            store.shortcutStore.resetToDefaults()
-                            editingShortcut = nil
+                            showResetShortcutsConfirm = true
                         }
                     }
                     .prismGlassListRow()
@@ -487,6 +507,17 @@ public struct StartPageView: View {
                     }
                     .disabled(draftURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+            }
+            .confirmationDialog(
+                "Reset all shortcuts to defaults?",
+                isPresented: $showResetShortcutsConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Reset All Shortcuts", role: .destructive) {
+                    store.shortcutStore.resetToDefaults()
+                    editingShortcut = nil
+                }
+                Button("Cancel", role: .cancel) {}
             }
         }
         .presentationDetents([.medium])
