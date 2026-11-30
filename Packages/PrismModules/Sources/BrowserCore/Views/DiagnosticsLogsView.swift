@@ -2,6 +2,21 @@ import ParallelDownloader
 import PrismCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+private struct DiagnosticsLogDocument: Transferable, Sendable {
+    let text: String
+    let filename: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .plainText) { document in
+            Data(document.text.utf8)
+        }
+        .suggestedFileName { document in
+            document.filename
+        }
+    }
+}
 
 public struct DiagnosticsLogsView: View {
     @Bindable private var downloadStore: ParallelDownloadStore
@@ -13,13 +28,18 @@ public struct DiagnosticsLogsView: View {
     @State private var searchText = ""
     @State private var allEntries: [PrismLogEntry] = []
     @State private var copiedConfirmation = false
-    @State private var exportedShareURL: URL?
     @State private var selectedCrashReport: PrismCrashReportSummary?
     @State private var loadedCrashReportText: String = ""
     @State private var isLoadingCrashText = false
+    @State private var showClearLogsConfirm = false
+    @State private var showClearCrashesConfirm = false
 
     public init(downloadStore: ParallelDownloadStore) {
         self.downloadStore = downloadStore
+    }
+
+    private var hasActiveFilter: Bool {
+        selectedCategory != nil || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var filteredLogs: [PrismLogEntry] {
@@ -43,6 +63,15 @@ public struct DiagnosticsLogsView: View {
 
     private var warningErrorCount: Int {
         allEntries.filter { $0.severity.isWarningOrError }.count
+    }
+
+    private var exportedLogsDocument: DiagnosticsLogDocument {
+        let exportText = PrismLogCenter.formatForAntigravity(
+            entries: filteredLogs,
+            activeDownloader: downloadStore.defaultDownloaderMode.displayTitle,
+            activeTheme: themeEngine.selectedTheme.displayName
+        )
+        return DiagnosticsLogDocument(text: exportText, filename: "PrismDM_Diagnostics.log")
     }
 
     public var body: some View {
@@ -77,36 +106,63 @@ public struct DiagnosticsLogsView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if selectedSegment < 2 {
                     Button {
-                        Task { await copyLogsForAntigravity() }
+                        Task { await copyDiagnosticLogs() }
                     } label: {
                         Image(systemName: copiedConfirmation ? "checkmark.circle.fill" : "doc.on.doc")
                     }
-                    .accessibilityLabel("Copy Logs for Antigravity")
+                    .accessibilityLabel("Copy Diagnostic Logs")
 
-                    if let exportedShareURL {
-                        ShareLink(item: exportedShareURL) {
-                            Image(systemName: "square.and.arrow.up")
-                        }
+                    ShareLink(
+                        item: exportedLogsDocument,
+                        preview: SharePreview("PrismDM Diagnostics", image: Image(systemName: "doc.text"))
+                    ) {
+                        Image(systemName: "square.and.arrow.up")
                     }
+                    .accessibilityLabel("Share Diagnostic Logs")
 
                     Button(role: .destructive) {
-                        Task {
-                            await PrismLogCenter.shared.clearAll()
-                            await refreshDiagnostics()
-                        }
+                        showClearLogsConfirm = true
                     } label: {
                         Image(systemName: "trash")
                     }
+                    .disabled(allEntries.isEmpty)
                     .accessibilityLabel("Clear Logs")
                 } else if !crashManager.crashSummaries.isEmpty {
                     Button(role: .destructive) {
-                        crashManager.deleteAllReports()
+                        showClearCrashesConfirm = true
                     } label: {
                         Image(systemName: "trash")
                     }
                     .accessibilityLabel("Clear All Crash Reports")
                 }
             }
+        }
+        .confirmationDialog(
+            "Clear all diagnostic logs?",
+            isPresented: $showClearLogsConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Clear Logs", role: .destructive) {
+                Task {
+                    await PrismLogCenter.shared.clearAll()
+                    await refreshDiagnostics()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes all locally stored diagnostic log entries from this device.")
+        }
+        .confirmationDialog(
+            "Clear all crash reports?",
+            isPresented: $showClearCrashesConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Clear Crash Reports", role: .destructive) {
+                crashManager.deleteAllReports()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes all locally captured crash reports.")
         }
         .task {
             await refreshDiagnostics()
@@ -115,7 +171,7 @@ public struct DiagnosticsLogsView: View {
             NavigationStack {
                 Group {
                     if isLoadingCrashText {
-                        ProgressView("Formatting Apple crash report…")
+                        ProgressView("Formatting crash report…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ScrollView([.vertical, .horizontal]) {
@@ -131,10 +187,7 @@ public struct DiagnosticsLogsView: View {
                 .navigationTitle(summary.exceptionOrSignal)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Done") { selectedCrashReport = nil }
-                    }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
+                    ToolbarItemGroup(placement: .topBarLeading) {
                         Button {
                             UIPasteboard.general.string = loadedCrashReportText
                             flashCopiedConfirmation()
@@ -143,15 +196,42 @@ public struct DiagnosticsLogsView: View {
                         }
                         .disabled(loadedCrashReportText.isEmpty)
 
-                        if let crashURL = writeTempExportFile(text: loadedCrashReportText, filename: "PrismDM_Crash_\(summary.id).crash") {
-                            ShareLink(item: crashURL) {
+                        if !loadedCrashReportText.isEmpty {
+                            ShareLink(
+                                item: DiagnosticsLogDocument(
+                                    text: loadedCrashReportText,
+                                    filename: "PrismDM_Crash_\(summary.id).crash"
+                                ),
+                                preview: SharePreview(
+                                    "PrismDM Crash \(summary.id)",
+                                    image: Image(systemName: "exclamationmark.triangle")
+                                )
+                            ) {
                                 Image(systemName: "square.and.arrow.up")
                             }
+                            .accessibilityLabel("Share Crash Report")
                         }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { selectedCrashReport = nil }
+                            .fontWeight(.semibold)
                     }
                 }
             }
             .prismThemedSheetChrome()
+            .task(id: selectedCrashReport?.id) {
+                guard let current = selectedCrashReport else { return }
+                isLoadingCrashText = true
+                loadedCrashReportText = ""
+                let reportText = await crashManager.loadFormattedAppleReport(
+                    reportID: current.id,
+                    activeDownloader: downloadStore.defaultDownloaderMode.displayTitle,
+                    activeTheme: themeEngine.selectedTheme.displayName
+                )
+                guard !Task.isCancelled else { return }
+                loadedCrashReportText = reportText
+                isLoadingCrashText = false
+            }
         }
         .tint(tokens.accent)
     }
@@ -169,7 +249,7 @@ public struct DiagnosticsLogsView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 8)
+            .padding(.vertical, 6)
         }
     }
 
@@ -182,44 +262,63 @@ public struct DiagnosticsLogsView: View {
         Button(action: action) {
             Text(title)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(isSelected ? tokens.accentText : .primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    isSelected ? tokens.accent : Color.secondary.opacity(0.16),
-                    in: Capsule()
-                )
+                .foregroundStyle(isSelected ? tokens.accentText : tokens.primaryText)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .prismGlassPill(prominent: isSelected, interactive: true)
+                .contentShape(Capsule())
         }
         .buttonStyle(.borderless)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 
     private func logsListView(tokens: PrismThemeTokens) -> some View {
         List {
             Section {
                 Button {
-                    Task { await copyLogsForAntigravity() }
+                    Task { await copyDiagnosticLogs() }
                 } label: {
                     HStack {
                         Label(
-                            copiedConfirmation ? "Copied to Clipboard!" : "Copy Logs for Antigravity",
+                            copiedConfirmation ? "Copied to Clipboard" : "Copy Diagnostic Logs",
                             systemImage: copiedConfirmation ? "checkmark.circle.fill" : "doc.on.clipboard.fill"
                         )
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(tokens.accent)
                         Spacer()
-                        Text("1-Tap Paste")
+                        Text("Copy Text")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
+                .prismGlassListRow()
             }
 
             if filteredLogs.isEmpty {
-                ContentUnavailableView(
-                    selectedSegment == 1 ? "No Warnings or Errors" : "No Logs Recorded Yet",
-                    systemImage: selectedSegment == 1 ? "checkmark.shield.fill" : "doc.text.magnifyingglass",
-                    description: Text("All logs stay strictly local on your iPhone with tokens, cookies, and private URLs redacted.")
-                )
+                Section {
+                    if hasActiveFilter {
+                        ContentUnavailableView {
+                            Label("No Matching Logs", systemImage: "line.3.horizontal.decrease.circle")
+                        } description: {
+                            Text("No log entries match your current category or search filter.")
+                        } actions: {
+                            Button("Reset Filters") {
+                                selectedCategory = nil
+                                searchText = ""
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(tokens.accent)
+                        }
+                        .prismGlassListRow()
+                    } else {
+                        ContentUnavailableView(
+                            selectedSegment == 1 ? "No Warnings or Errors" : "No Logs Recorded Yet",
+                            systemImage: selectedSegment == 1 ? "checkmark.shield.fill" : "doc.text.magnifyingglass",
+                            description: Text("All logs stay strictly local on your iPhone with tokens, cookies, and private URLs redacted.")
+                        )
+                        .prismGlassListRow()
+                    }
+                }
             } else {
                 Section("\(filteredLogs.count) Entry(s)") {
                     ForEach(filteredLogs) { entry in
@@ -253,6 +352,7 @@ public struct DiagnosticsLogsView: View {
                                 .foregroundStyle(.tertiary)
                         }
                         .padding(.vertical, 2)
+                        .prismGlassListRow()
                     }
                 }
             }
@@ -267,28 +367,19 @@ public struct DiagnosticsLogsView: View {
     private func crashReportsListView(tokens: PrismThemeTokens) -> some View {
         List {
             if crashManager.crashSummaries.isEmpty {
-                ContentUnavailableView(
-                    "No Crash Reports",
-                    systemImage: "checkmark.seal.fill",
-                    description: Text("KSCrash runs 100% locally offline. Any unexpected termination is captured here for 1-tap Antigravity inspection.")
-                )
-                .listRowBackground(Color.clear)
+                Section {
+                    ContentUnavailableView(
+                        "No Crash Reports",
+                        systemImage: "checkmark.seal.fill",
+                        description: Text("Local crash reporting runs 100% offline. Any unexpected termination is captured here for inspection.")
+                    )
+                    .prismGlassListRow()
+                }
             } else {
                 Section("Captured Local Crash Reports") {
                     ForEach(crashManager.crashSummaries) { summary in
                         Button {
                             selectedCrashReport = summary
-                            isLoadingCrashText = true
-                            loadedCrashReportText = ""
-                            Task {
-                                let reportText = await crashManager.loadFormattedAppleReport(
-                                    reportID: summary.id,
-                                    activeDownloader: downloadStore.defaultDownloaderMode.displayTitle,
-                                    activeTheme: themeEngine.selectedTheme.displayName
-                                )
-                                loadedCrashReportText = reportText
-                                isLoadingCrashText = false
-                            }
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
@@ -310,6 +401,7 @@ public struct DiagnosticsLogsView: View {
                             }
                             .padding(.vertical, 2)
                         }
+                        .prismGlassListRow()
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 crashManager.deleteReport(id: summary.id)
@@ -319,7 +411,6 @@ public struct DiagnosticsLogsView: View {
                         }
                     }
                 }
-                .prismGlassListRow()
             }
         }
         .listStyle(.insetGrouped)
@@ -332,15 +423,9 @@ public struct DiagnosticsLogsView: View {
     private func refreshDiagnostics() async {
         crashManager.refreshSummaries()
         allEntries = await PrismLogCenter.shared.allEntries()
-        let exportText = PrismLogCenter.formatForAntigravity(
-            entries: filteredLogs,
-            activeDownloader: downloadStore.defaultDownloaderMode.displayTitle,
-            activeTheme: themeEngine.selectedTheme.displayName
-        )
-        exportedShareURL = writeTempExportFile(text: exportText, filename: "PrismDM_Diagnostics.log")
     }
 
-    private func copyLogsForAntigravity() async {
+    private func copyDiagnosticLogs() async {
         let text = PrismLogCenter.formatForAntigravity(
             entries: filteredLogs,
             activeDownloader: downloadStore.defaultDownloaderMode.displayTitle,
@@ -355,17 +440,6 @@ public struct DiagnosticsLogsView: View {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2.0))
             copiedConfirmation = false
-        }
-    }
-
-    private func writeTempExportFile(text: String, filename: String) -> URL? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        guard let data = text.data(using: .utf8) else { return nil }
-        do {
-            try data.write(to: url, options: .atomic)
-            return url
-        } catch {
-            return nil
         }
     }
 

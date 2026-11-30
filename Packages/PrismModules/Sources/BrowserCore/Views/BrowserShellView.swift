@@ -35,6 +35,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
     @State private var promptInputText = ""
     @State private var authUsername = ""
     @State private var authPassword = ""
+    @State private var lastPresentedWasPopup = false
 
     public init(
         store: BrowserStore,
@@ -62,6 +63,10 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
         store.settings.searchBarPosition == .top
     }
 
+    private var isPrivateTabLocked: Bool {
+        store.activeTab.isIncognito && !store.authService.isPrivateUnlocked
+    }
+
     public var body: some View {
         let tokens = themeEngine.tokens
         browserViewport(tokens: tokens)
@@ -69,6 +74,25 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
             .onAppear {
                 store.attachModelContext(modelContext)
                 downloadStore.attachModelContext(modelContext)
+                syncSelectedTabToSheet(selectedTab)
+            }
+            .onChange(of: selectedTab) { _, newTab in
+                syncSelectedTabToSheet(newTab)
+            }
+            .onChange(of: store.activeSheet?.id) { _, _ in
+                if let sheet = store.activeSheet {
+                    lastPresentedWasPopup = sheet.isPopup
+                    switch sheet {
+                    case .downloads:
+                        if selectedTab != .downloads { selectedTab = .downloads }
+                    case .vault:
+                        if selectedTab != .vault { selectedTab = .vault }
+                    case .settings:
+                        if selectedTab != .settings { selectedTab = .settings }
+                    default:
+                        break
+                    }
+                }
             }
             .translationTask(store.translationService.configuration) { [translationService = store.translationService] session in
                 do {
@@ -90,104 +114,20 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                 }
             }
             .sheet(
-                isPresented: Binding(
-                    get: { selectedTab == .downloads },
-                    set: { presented in
-                        if !presented && selectedTab == .downloads {
-                            selectedTab = .browser
-                        }
+                item: $store.activeSheet,
+                onDismiss: {
+                    let wasPopup = lastPresentedWasPopup
+                    lastPresentedWasPopup = false
+                    if store.pendingSheet == nil && selectedTab != .browser {
+                        selectedTab = .browser
                     }
-                )
-            ) {
-                downloadsTabContent()
-                    .prismThemedSheetChrome()
-            }
-            .sheet(
-                isPresented: Binding(
-                    get: { selectedTab == .vault },
-                    set: { presented in
-                        if !presented && selectedTab == .vault {
-                            selectedTab = .browser
-                        }
-                    }
-                )
-            ) {
-                VaultBrowserView(
-                    authService: store.authService,
-                    audioCenter: audioCenter,
-                    onPlayMediaFile: onPlayVaultMedia,
-                    onDismiss: { selectedTab = .browser }
-                )
-                .prismThemedSheetChrome()
-            }
-            .sheet(
-                isPresented: Binding(
-                    get: { selectedTab == .settings },
-                    set: { presented in
-                        if !presented && selectedTab == .settings {
-                            selectedTab = .browser
-                        }
-                    }
-                )
-            ) {
-                BrowserSettingsView(
-                    store: store,
-                    downloadStore: downloadStore,
-                    onDismiss: { selectedTab = .browser }
-                )
-                .prismThemedSheetChrome()
-            }
-            .sheet(isPresented: $store.isBrowserMenuPresented) {
-                BrowserMenuSheet(
-                    store: store,
-                    downloadStore: downloadStore,
-                    onOpenDownloads: { selectedTab = .downloads },
-                    onOpenVault: { selectedTab = .vault },
-                    onOpenSettings: { selectedTab = .settings }
-                )
-            }
-            .sheet(isPresented: $store.isTabHistoryPresented) {
-                tabHistorySheet(tokens: tokens)
+                    store.handleSheetDismissed(wasPopup: wasPopup)
+                }
+            ) { sheet in
+                activeSheetContent(for: sheet, tokens: tokens)
             }
             .fullScreenCover(isPresented: $store.isTabGridPresented) {
                 TabGridSwitcherView(store: store)
-            }
-            .sheet(isPresented: $store.isQRScannerPresented) {
-                QRCodeScannerSheet { scannedPayload in
-                    store.navigate(toInput: scannedPayload)
-                }
-                .prismThemedSheetChrome()
-            }
-            .sheet(isPresented: $store.isSiteMenuPresented) {
-                ShieldAndSiteMenuSheet(store: store)
-            }
-            .sheet(isPresented: $store.isBookmarksHistoryPresented) {
-                BookmarksAndHistorySheet { url in
-                    store.navigate(to: url)
-                }
-            }
-            .sheet(isPresented: $store.isGoogleSignInPresented) {
-                GoogleSignInSheet(
-                    accountManager: store.googleAccount,
-                    openAccountManagement: store.openGoogleAccountManagement,
-                    onComplete: { message in
-                        store.showToast(message)
-                    }
-                )
-                .prismThemedSheetChrome()
-            }
-            .sheet(item: $store.activePopupSession) { session in
-                PopupWebViewSheet(session: session) {
-                    store.activePopupSession = nil
-                    Task {
-                        await store.googleAccount.refreshSessionStatus()
-                    }
-                }
-                .prismThemedSheetChrome()
-            }
-            .sheet(item: $store.activeReaderArticle) { article in
-                ReaderModeSheet(article: article)
-                    .prismThemedSheetChrome()
             }
             .modifier(BrowserDialogAlertModifier(
                 store: store,
@@ -197,24 +137,140 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
             ))
     }
 
+    private func syncSelectedTabToSheet(_ tab: PrismShellTab) {
+        switch tab {
+        case .downloads:
+            store.presentSheet(.downloads)
+        case .vault:
+            store.presentSheet(.vault)
+        case .settings:
+            store.presentSheet(.settings)
+        case .browser:
+            if let current = store.activeSheet {
+                switch current {
+                case .downloads, .vault, .settings:
+                    store.activeSheet = nil
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func activeSheetContent(for sheet: PrismActiveSheet, tokens: PrismThemeTokens) -> some View {
+        switch sheet {
+        case .downloads:
+            downloadsTabContent()
+                .prismThemedSheetChrome()
+
+        case .vault:
+            VaultBrowserView(
+                authService: store.authService,
+                audioCenter: audioCenter,
+                onPlayMediaFile: onPlayVaultMedia,
+                onDismiss: {
+                    selectedTab = .browser
+                    store.activeSheet = nil
+                }
+            )
+            .prismThemedSheetChrome()
+
+        case .settings:
+            BrowserSettingsView(
+                store: store,
+                downloadStore: downloadStore,
+                onDismiss: {
+                    selectedTab = .browser
+                    store.activeSheet = nil
+                }
+            )
+            .prismThemedSheetChrome()
+
+        case .browserMenu:
+            BrowserMenuSheet(
+                store: store,
+                downloadStore: downloadStore,
+                onOpenDownloads: { store.presentSheet(.downloads) },
+                onOpenVault: { store.presentSheet(.vault) },
+                onOpenSettings: { store.presentSheet(.settings) }
+            )
+
+        case .tabHistory:
+            tabHistorySheet(tokens: tokens)
+
+        case .qrScanner:
+            QRCodeScannerSheet { scannedPayload in
+                store.navigate(toInput: scannedPayload)
+            }
+            .prismThemedSheetChrome()
+
+        case .siteMenu:
+            ShieldAndSiteMenuSheet(store: store)
+
+        case .bookmarksHistory:
+            BookmarksAndHistorySheet { url in
+                store.navigate(to: url)
+            }
+
+        case .googleSignIn:
+            GoogleSignInSheet(
+                accountManager: store.googleAccount,
+                openAccountManagement: store.openGoogleAccountManagement,
+                onComplete: { message in
+                    store.showToast(message)
+                }
+            )
+            .prismThemedSheetChrome()
+
+        case .popup(let session):
+            PopupWebViewSheet(session: session) {
+                store.activeSheet = nil
+            }
+            .prismThemedSheetChrome()
+
+        case .reader(let article):
+            ReaderModeSheet(article: article) { linkURL in
+                store.activeSheet = nil
+                store.navigate(to: linkURL)
+            }
+            .prismThemedSheetChrome()
+        }
+    }
+
     private func browserViewport(tokens: PrismThemeTokens) -> some View {
         ZStack {
             PrismThemeBackdropView()
 
             // Primary content canvas: Private Lock, Start Page, or WebView
-            if store.activeTab.isIncognito && !store.authService.isPrivateUnlocked {
-                VaultLockOverlayView(
-                    authService: store.authService,
-                    title: "Private Tab Locked",
-                    subtitle: "Authenticate to resume your Private Incognito session."
-                )
+            if isPrivateTabLocked {
+                ZStack(alignment: .bottom) {
+                    VaultLockOverlayView(
+                        authService: store.authService,
+                        title: "Private Tab Locked",
+                        subtitle: "Authenticate to resume your Private Incognito session."
+                    )
+
+                    Button {
+                        store.switchToNormalTab()
+                    } label: {
+                        Label("Switch to Normal Tabs", systemImage: "square.on.square")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(tokens.primaryText)
+                            .padding(.horizontal, 18)
+                            .frame(minHeight: 44)
+                            .prismGlassPill(interactive: true)
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(.bottom, 28)
+                }
             } else if store.activeTab.urlString.isEmpty {
                 StartPageView(
                     store: store,
                     bookmarks: bookmarks,
-                    onOpenDownloads: { selectedTab = .downloads },
-                    onOpenVault: { selectedTab = .vault },
-                    onOpenSettings: { selectedTab = .settings }
+                    onOpenDownloads: { store.presentSheet(.downloads) },
+                    onOpenVault: { store.presentSheet(.vault) },
+                    onOpenSettings: { store.presentSheet(.settings) }
                 )
             } else {
                 PrismWebViewRepresentable(
@@ -237,82 +293,103 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                 .ignoresSafeArea(edges: .bottom)
             }
 
-            // Floating chrome overlay respecting top & bottom safe areas (Home Indicator + Dynamic Island)
-            VStack(spacing: 8) {
-                // Top Omnibox mode
-                if isTopBarMode {
-                    if !store.isChromeMinimized || store.isOmniboxExpanded || store.activeTab.urlString.isEmpty {
-                        FloatingOmniboxBar(
-                            store: store,
-                            isTopMode: true,
-                            activeDownloadCount: downloadStore.activeCount
-                        )
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                    } else {
-                        collapsedRevealPill(tokens: tokens)
-                            .padding(.top, 4)
-                            .transition(.opacity)
+            // Tap-to-dismiss scrim behind expanded omnibox
+            if store.isOmniboxExpanded && !isPrivateTabLocked {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            store.isOmniboxExpanded = false
+                            store.omniboxText = store.activeTab.urlString
+                        }
                     }
-                }
+                    .transition(.opacity)
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !isPrivateTabLocked {
+                topChrome(tokens: tokens)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !isPrivateTabLocked {
+                bottomChrome(tokens: tokens)
+            }
+        }
+        .prismIgnoreKeyboardBottom(!store.isOmniboxExpanded)
+    }
 
-                // Translation banner (when active)
-                if store.translationService.isBannerVisible {
-                    translationBanner(tokens: tokens)
-                        .padding(.horizontal, 12)
-                        .padding(.top, isTopBarMode ? 0 : 6)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-
-                // Status toast
-                if let toast = store.statusToastMessage {
-                    Text(toast)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(tokens.primaryText)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .prismGlassPill()
-                        .padding(.top, isTopBarMode ? 0 : 6)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-
-                Spacer(minLength: 0)
-
-                // Detected media pill (Play / Download)
-                browserOverlayContent()
-
-                // Find in page glass bar
-                if store.findInPageService.isPresented {
-                    findInPageGlassBar(tokens: tokens)
-                        .padding(.horizontal, 12)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
-                // Floating transfer/audio mini-bar (ONLY when active)
-                if shouldShowTransferMiniBar {
-                    TransferMiniBarView(
-                        downloadStore: downloadStore,
-                        audioCenter: audioCenter,
-                        onOpenDownloads: { selectedTab = .downloads }
+    @ViewBuilder
+    private func topChrome(tokens: PrismThemeTokens) -> some View {
+        VStack(spacing: 8) {
+            if isTopBarMode {
+                if !store.isChromeMinimized || store.isOmniboxExpanded || store.activeTab.urlString.isEmpty {
+                    FloatingOmniboxBar(
+                        store: store,
+                        isTopMode: true,
+                        activeDownloadCount: downloadStore.activeCount
                     )
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, isTopBarMode ? 12 : 2)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                } else {
+                    collapsedRevealPill(tokens: tokens)
+                        .padding(.top, 4)
+                        .transition(.opacity)
                 }
+            }
 
-                // Bottom Omnibox mode (default) with ergonomic Home-bar cushion (+12 pt above safe area)
-                if !isTopBarMode {
-                    if !store.isChromeMinimized || store.isOmniboxExpanded || store.activeTab.urlString.isEmpty {
-                        FloatingOmniboxBar(
-                            store: store,
-                            isTopMode: false,
-                            activeDownloadCount: downloadStore.activeCount
-                        )
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    } else {
-                        collapsedRevealPill(tokens: tokens)
-                            .padding(.bottom, 12)
-                            .transition(.opacity)
-                    }
+            if store.translationService.isBannerVisible {
+                translationBanner(tokens: tokens)
+                    .padding(.horizontal, 12)
+                    .padding(.top, isTopBarMode ? 0 : 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            if let toast = store.statusToastMessage {
+                Text(toast)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tokens.primaryText)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .prismGlassPill()
+                    .padding(.top, isTopBarMode ? 0 : 6)
+                    .allowsHitTesting(false)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bottomChrome(tokens: PrismThemeTokens) -> some View {
+        VStack(spacing: 8) {
+            // Detected media pill (Play / Download)
+            browserOverlayContent()
+
+            // Floating transfer/audio mini-bar (ONLY when active)
+            if shouldShowTransferMiniBar {
+                TransferMiniBarView(
+                    downloadStore: downloadStore,
+                    audioCenter: audioCenter,
+                    onOpenDownloads: { store.presentSheet(.downloads) }
+                )
+                .padding(.horizontal, 12)
+                .padding(.bottom, isTopBarMode ? 12 : 2)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            // Bottom Omnibox mode (default) with ergonomic Home-bar cushion (+12 pt above safe area)
+            if !isTopBarMode {
+                if !store.isChromeMinimized || store.isOmniboxExpanded || store.activeTab.urlString.isEmpty {
+                    FloatingOmniboxBar(
+                        store: store,
+                        isTopMode: false,
+                        activeDownloadCount: downloadStore.activeCount
+                    )
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    collapsedRevealPill(tokens: tokens)
+                        .padding(.bottom, 12)
+                        .transition(.opacity)
                 }
             }
         }
@@ -327,7 +404,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                         ForEach(lists.forward) { item in
                             Button {
                                 store.goToHistoryItem(item)
-                                store.isTabHistoryPresented = false
+                                store.activeSheet = nil
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
@@ -350,7 +427,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                         ForEach(lists.back) { item in
                             Button {
                                 store.goToHistoryItem(item)
-                                store.isTabHistoryPresented = false
+                                store.activeSheet = nil
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
@@ -379,7 +456,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { store.isTabHistoryPresented = false }
+                    Button("Done") { store.activeSheet = nil }
                         .fontWeight(.semibold)
                 }
             }
@@ -390,7 +467,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
 
     private func translationBanner(tokens: PrismThemeTokens) -> some View {
         let svc = store.translationService
-        return HStack(spacing: 8) {
+        return HStack(spacing: 6) {
             if svc.isTranslating {
                 ProgressView()
                     .controlSize(.small)
@@ -427,9 +504,11 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                 Text(svc.selectedTarget.code.uppercased())
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(tokens.accentText)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
                     .background(tokens.accent, in: Capsule())
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
 
             if svc.isShowingTranslated {
@@ -438,6 +517,8 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                 }
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(tokens.primaryText)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
                 .buttonStyle(.borderless)
             } else if svc.showGoogleFallbackOffer {
                 Button("Google") {
@@ -445,6 +526,8 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                 }
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(tokens.accent)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
                 .buttonStyle(.borderless)
             }
 
@@ -454,14 +537,15 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                 Image(systemName: "xmark.circle.fill")
                     .font(.subheadline)
                     .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Dismiss Translation Banner")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .frame(minHeight: 44)
         .prismGlassPill()
     }
 
@@ -479,71 +563,22 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                     .lineLimit(1)
             }
             .foregroundStyle(tokens.primaryText)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 16)
+            .frame(minWidth: 44, minHeight: 44)
             .prismGlassPill(interactive: true)
+            .contentShape(Capsule())
         }
         .buttonStyle(.borderless)
     }
+}
 
-    private func findInPageGlassBar(tokens: PrismThemeTokens) -> some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                TextField("Find on page", text: $store.findInPageService.query)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.search)
-                    .foregroundStyle(tokens.primaryText)
-                    .onSubmit {
-                        Task {
-                            await store.findInPageService.findNext(
-                                in: store.webViewPool.existingWebView(for: store.activeTabID),
-                                backwards: false
-                            )
-                        }
-                    }
-
-                Button {
-                    Task {
-                        await store.findInPageService.findNext(
-                            in: store.webViewPool.existingWebView(for: store.activeTabID),
-                            backwards: true
-                        )
-                    }
-                } label: {
-                    Image(systemName: "chevron.up")
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-
-                Button {
-                    Task {
-                        await store.findInPageService.findNext(
-                            in: store.webViewPool.existingWebView(for: store.activeTabID),
-                            backwards: false
-                        )
-                    }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-
-                Button {
-                    store.findInPageService.dismiss()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .frame(width: 30, height: 30)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.borderless)
-            }
-            .foregroundStyle(tokens.primaryText)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .prismGlassPill()
+private extension View {
+    @ViewBuilder
+    func prismIgnoreKeyboardBottom(_ ignore: Bool) -> some View {
+        if ignore {
+            self.ignoresSafeArea(.keyboard, edges: .bottom)
+        } else {
+            self
         }
     }
 }
