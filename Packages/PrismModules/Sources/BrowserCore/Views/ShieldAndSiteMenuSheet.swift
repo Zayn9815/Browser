@@ -12,52 +12,73 @@ public struct ShieldAndSiteMenuSheet: View {
         self.store = store
     }
 
+    private var hasLoadedPage: Bool {
+        store.activeTab.currentURL != nil
+    }
+
     public var body: some View {
         let tokens = themeEngine.tokens
         NavigationStack {
             List {
                 Section("Connection & Privacy Shield") {
-                    HStack(spacing: 12) {
-                        Image(systemName: store.activeTab.hasOnlySecureContent ? "lock.shield.fill" : "exclamationmark.triangle.fill")
-                            .font(.title2)
-                            .foregroundStyle(store.activeTab.hasOnlySecureContent ? .green : .orange)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(store.activeTab.displayHost)
-                                .font(.headline)
-                            Text(store.activeTab.hasOnlySecureContent
-                                ? "TLS Encrypted Connection (HTTPS)"
-                                : "Unencrypted or Mixed Content")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    if hasLoadedPage {
+                        HStack(spacing: 12) {
+                            Image(systemName: store.activeTab.hasOnlySecureContent ? "lock.shield.fill" : "exclamationmark.triangle.fill")
+                                .font(.title2)
+                                .foregroundStyle(store.activeTab.hasOnlySecureContent ? .green : .orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(store.activeTab.displayHost)
+                                    .font(.headline)
+                                    .foregroundStyle(tokens.primaryText)
+                                Text(store.activeTab.hasOnlySecureContent
+                                    ? "TLS Encrypted Connection (HTTPS)"
+                                    : "Unencrypted or Mixed Content")
+                                    .font(.caption)
+                                    .foregroundStyle(tokens.secondaryText)
+                            }
+                            Spacer()
                         }
-                        Spacer()
+                    } else {
+                        HStack(spacing: 12) {
+                            Image(systemName: store.activeTab.isIncognito ? "lock.shield.fill" : "shield.lefthalf.filled")
+                                .font(.title2)
+                                .foregroundStyle(store.activeTab.isIncognito ? .purple : tokens.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(store.activeTab.isIncognito ? "Private Start Page" : "PrismDM Start Page")
+                                    .font(.headline)
+                                    .foregroundStyle(tokens.primaryText)
+                                Text(store.activeTab.isIncognito
+                                    ? "Ephemeral session — zero cookies or history saved"
+                                    : "Local Start Page — Shield ready for your next site")
+                                    .font(.caption)
+                                    .foregroundStyle(tokens.secondaryText)
+                            }
+                            Spacer()
+                        }
                     }
 
                     HStack {
-                        Label("Trackers & Ads Blocked", systemImage: "shield.lefthalf.filled")
+                        Label(
+                            hasLoadedPage ? "Trackers & Ads Blocked" : "Session Trackers Blocked",
+                            systemImage: "shield.lefthalf.filled"
+                        )
                         Spacer()
-                        Text("\(store.activeTab.blockedTrackerCount)")
+                        Text("\(hasLoadedPage ? store.activeTab.blockedTrackerCount : store.trackerMonitor.sessionTotalBlocked)")
                             .font(.headline.monospacedDigit())
                             .foregroundStyle(tokens.accent)
                     }
 
                     Toggle(
-                        "Block Ads & Trackers on This Site",
+                        hasLoadedPage ? "Block Ads & Trackers on This Site" : "Global Ad & Tracker Shield",
                         isOn: Binding(
-                            get: { store.isActiveSiteAdBlockEnabled },
+                            get: { hasLoadedPage ? store.isActiveSiteAdBlockEnabled : store.globalAdBlockEnabled },
                             set: { _ in store.toggleActiveSiteAdBlock() }
                         )
                     )
                 }
+                .prismGlassListRow()
 
-                Section("Page Appearance & Reading") {
-                    Button {
-                        dismiss()
-                        store.translateActivePage()
-                    } label: {
-                        Label("Translate Page", systemImage: "translate")
-                    }
-
+                Section("Site Appearance") {
                     Stepper(
                         value: Binding(
                             get: { store.settings.defaultPageZoom },
@@ -70,7 +91,7 @@ public struct ShieldAndSiteMenuSheet: View {
                             Label("Page Zoom", systemImage: "textformat.size")
                             Spacer()
                             Text("\(Int((store.settings.defaultPageZoom * 100).rounded()))%")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(tokens.secondaryText)
                                 .monospacedDigit()
                         }
                     }
@@ -82,6 +103,7 @@ public struct ShieldAndSiteMenuSheet: View {
                             set: { _ in store.toggleActiveSiteDarkMode() }
                         )
                     )
+                    .disabled(!hasLoadedPage)
 
                     Toggle(
                         "Request Desktop Site",
@@ -90,65 +112,13 @@ public struct ShieldAndSiteMenuSheet: View {
                             set: { _ in store.toggleActiveTabDesktopUserAgent() }
                         )
                     )
-
-                    Button {
-                        dismiss()
-                        store.navigateToHomepage()
-                    } label: {
-                        Label("Go to Start Page / Home", systemImage: "house")
-                    }
-
-                    Button {
-                        dismiss()
-                        Task { await store.extractReaderArticle() }
-                    } label: {
-                        Label("Open Reader Mode", systemImage: "doc.plaintext")
-                    }
-
-                    Button {
-                        dismiss()
-                        store.findInPageService.isPresented = true
-                        store.findInPageService.presentNativeFindNavigator(
-                            in: store.webViewPool.existingWebView(for: store.activeTabID)
-                        )
-                    } label: {
-                        Label("Find in Page", systemImage: "magnifyingglass")
-                    }
-                }
-
-                Section("Library & Offline Export") {
-                    Button {
-                        store.bookmarkActivePage()
-                        dismiss()
-                    } label: {
-                        Label("Add Bookmark", systemImage: "bookmark.fill")
-                    }
-
-                    Button {
-                        dismiss()
-                        store.isBookmarksHistoryPresented = true
-                    } label: {
-                        Label("Bookmarks & History", systemImage: "books.vertical.fill")
-                    }
-
-                    Button {
-                        dismiss()
-                        Task { await store.exportCurrentPageAsWebArchive() }
-                    } label: {
-                        Label("Save Offline (.webarchive) to Vault", systemImage: "square.and.arrow.down.on.square")
-                    }
-
-                    if let url = store.activeTab.currentURL {
-                        ShareLink(item: url) {
-                            Label("Share Page URL", systemImage: "square.and.arrow.up")
-                        }
-                    }
+                    .disabled(!hasLoadedPage)
                 }
                 .prismGlassListRow()
             }
             .listStyle(.insetGrouped)
             .prismThemedScrollChrome()
-            .navigationTitle("Page Controls")
+            .navigationTitle("Shield & Site Controls")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -159,6 +129,7 @@ public struct ShieldAndSiteMenuSheet: View {
         }
         .prismThemedSheetChrome()
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -171,6 +142,7 @@ public struct BookmarksAndHistorySheet: View {
 
     @State private var selectedSection = 0
     @State private var searchText = ""
+    @State private var showClearHistoryConfirm = false
 
     private let onSelectURL: @MainActor (URL) -> Void
 
@@ -198,33 +170,42 @@ public struct BookmarksAndHistorySheet: View {
                                 $0.urlString.localizedCaseInsensitiveContains(searchText)
                             }
                         if filtered.isEmpty {
-                            ContentUnavailableView("No Bookmarks", systemImage: "bookmark")
+                            if searchText.isEmpty {
+                                ContentUnavailableView("No Bookmarks", systemImage: "bookmark")
+                                    .listRowBackground(Color.clear)
+                            } else {
+                                ContentUnavailableView.search(text: searchText)
+                                    .listRowBackground(Color.clear)
+                            }
                         } else {
-                            ForEach(filtered) { item in
-                                Button {
-                                    if let url = URL(string: item.urlString) {
-                                        onSelectURL(url)
-                                        dismiss()
-                                    }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.title)
-                                            .font(.body.weight(.medium))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        Text(item.urlString)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                            Section {
+                                ForEach(filtered) { item in
+                                    Button {
+                                        if let url = URL(string: item.urlString) {
+                                            onSelectURL(url)
+                                            dismiss()
+                                        }
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.title)
+                                                .font(.body.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text(item.urlString)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
                                     }
                                 }
-                            }
-                            .onDelete { offsets in
-                                for idx in offsets {
-                                    modelContext.delete(filtered[idx])
+                                .onDelete { offsets in
+                                    for idx in offsets {
+                                        modelContext.delete(filtered[idx])
+                                    }
+                                    try? modelContext.save()
                                 }
-                                try? modelContext.save()
                             }
+                            .prismGlassListRow()
                         }
                     } else {
                         let filtered = searchText.isEmpty
@@ -234,36 +215,45 @@ public struct BookmarksAndHistorySheet: View {
                                 $0.urlString.localizedCaseInsensitiveContains(searchText)
                             }
                         if filtered.isEmpty {
-                            ContentUnavailableView("No Browsing History", systemImage: "clock")
+                            if searchText.isEmpty {
+                                ContentUnavailableView("No Browsing History", systemImage: "clock")
+                                    .listRowBackground(Color.clear)
+                            } else {
+                                ContentUnavailableView.search(text: searchText)
+                                    .listRowBackground(Color.clear)
+                            }
                         } else {
-                            ForEach(filtered) { item in
-                                Button {
-                                    if let url = URL(string: item.urlString) {
-                                        onSelectURL(url)
-                                        dismiss()
-                                    }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.title)
-                                            .font(.body.weight(.medium))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        HStack {
-                                            Text(item.host)
-                                            Spacer()
-                                            Text(item.visitedAt, style: .relative)
+                            Section {
+                                ForEach(filtered) { item in
+                                    Button {
+                                        if let url = URL(string: item.urlString) {
+                                            onSelectURL(url)
+                                            dismiss()
                                         }
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.title)
+                                                .font(.body.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            HStack {
+                                                Text(item.host)
+                                                Spacer()
+                                                Text(item.visitedAt, style: .relative)
+                                            }
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        }
                                     }
                                 }
-                            }
-                            .onDelete { offsets in
-                                for idx in offsets {
-                                    modelContext.delete(filtered[idx])
+                                .onDelete { offsets in
+                                    for idx in offsets {
+                                        modelContext.delete(filtered[idx])
+                                    }
+                                    try? modelContext.save()
                                 }
-                                try? modelContext.save()
                             }
+                            .prismGlassListRow()
                         }
                     }
                 }
@@ -279,10 +269,7 @@ public struct BookmarksAndHistorySheet: View {
                 if selectedSection == 1 && !history.isEmpty {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Clear", role: .destructive) {
-                            for entry in history {
-                                modelContext.delete(entry)
-                            }
-                            try? modelContext.save()
+                            showClearHistoryConfirm = true
                         }
                     }
                 }
@@ -290,6 +277,19 @@ public struct BookmarksAndHistorySheet: View {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
                 }
+            }
+            .confirmationDialog(
+                "Clear all browsing history?",
+                isPresented: $showClearHistoryConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Clear All History", role: .destructive) {
+                    for entry in history {
+                        modelContext.delete(entry)
+                    }
+                    try? modelContext.save()
+                }
+                Button("Cancel", role: .cancel) {}
             }
         }
         .prismThemedSheetChrome()
