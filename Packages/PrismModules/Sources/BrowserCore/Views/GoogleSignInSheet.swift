@@ -57,9 +57,14 @@ public struct GoogleSignInSheet: View {
                     onSignedInDetected: { name, email in
                         guard !openAccountManagement, !hasHandledCompletion else { return }
                         hasHandledCompletion = true
+                        webViewRef?.endEditing(true)
                         accountManager.recordSignedIn(displayName: name, email: email)
                         let label = email?.isEmpty == false ? email! : (name ?? "Google Account")
                         onComplete("Signed in as \(label)")
+                        dismiss()
+                    },
+                    onWindowCloseRequested: {
+                        webViewRef?.endEditing(true)
                         dismiss()
                     }
                 )
@@ -70,6 +75,7 @@ public struct GoogleSignInSheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     HStack(spacing: 12) {
                         Button("Done") {
+                            webViewRef?.endEditing(true)
                             Task {
                                 await accountManager.refreshSessionStatus()
                             }
@@ -77,7 +83,9 @@ public struct GoogleSignInSheet: View {
                         }
                         if canGoBack {
                             Button {
-                                webViewRef?.goBack()
+                                if let webView = webViewRef, webView.canGoBack {
+                                    webView.goBack()
+                                }
                             } label: {
                                 Image(systemName: "chevron.left")
                             }
@@ -107,31 +115,80 @@ public struct GoogleSignInSheet: View {
                     }
                 }
             }
+            .onDisappear {
+                if let webView = webViewRef {
+                    webView.endEditing(true)
+                    webView.stopLoading()
+                    webView.navigationDelegate = nil
+                    webView.uiDelegate = nil
+                }
+                webViewRef = nil
+            }
         }
     }
 }
 
-private struct GoogleAuthWebView: UIViewRepresentable {
+/// Dedicated UIViewController container so WKWebView always has a stable UIViewController
+/// in its UIResponder chain when iOS presents the Keyboard Passwords / AutoFill sheet.
+@MainActor
+private final class GoogleAuthWebViewController: UIViewController {
+    let webView: WKWebView
+
+    init(configuration: WKWebViewConfiguration) {
+        self.webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+    }
+
+    func teardown() {
+        webView.endEditing(true)
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+    }
+}
+
+private struct GoogleAuthWebView: UIViewControllerRepresentable {
     let initialURL: URL
     let onWebViewReady: @MainActor @Sendable (WKWebView) -> Void
     let onStateUpdate: @MainActor @Sendable (_ host: String, _ isLoading: Bool, _ progress: Double, _ canGoBack: Bool) -> Void
     let onSignedInDetected: @MainActor @Sendable (_ displayName: String?, _ email: String?) -> Void
+    let onWindowCloseRequested: @MainActor @Sendable () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             onStateUpdate: onStateUpdate,
-            onSignedInDetected: onSignedInDetected
+            onSignedInDetected: onSignedInDetected,
+            onWindowCloseRequested: onWindowCloseRequested
         )
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIViewController(context: Context) -> GoogleAuthWebViewController {
         let config = WKWebViewConfiguration()
         // Share the browser's persistent data store so signing in logs into all Google services across tabs
         config.websiteDataStore = .default()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let controller = GoogleAuthWebViewController(configuration: config)
+        let webView = controller.webView
         webView.customUserAgent = BrowserEngineDefaults.mobileUserAgent
         webView.allowsBackForwardNavigationGestures = true
         webView.isOpaque = true
@@ -145,48 +202,64 @@ private struct GoogleAuthWebView: UIViewRepresentable {
             readyCallback(webView)
         }
         webView.load(URLRequest(url: initialURL))
-        return webView
+        return controller
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIViewController(_ uiViewController: GoogleAuthWebViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ uiViewController: GoogleAuthWebViewController, coordinator: Coordinator) {
+        coordinator.teardown()
+        uiViewController.teardown()
+    }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let onStateUpdate: @MainActor (String, Bool, Double, Bool) -> Void
         let onSignedInDetected: @MainActor (String?, String?) -> Void
+        let onWindowCloseRequested: @MainActor () -> Void
         private var observations: [NSKeyValueObservation] = []
+        private var isTornDown = false
 
         init(
             onStateUpdate: @escaping @MainActor (String, Bool, Double, Bool) -> Void,
-            onSignedInDetected: @escaping @MainActor (String?, String?) -> Void
+            onSignedInDetected: @escaping @MainActor (String?, String?) -> Void,
+            onWindowCloseRequested: @escaping @MainActor () -> Void
         ) {
             self.onStateUpdate = onStateUpdate
             self.onSignedInDetected = onSignedInDetected
+            self.onWindowCloseRequested = onWindowCloseRequested
+        }
+
+        func teardown() {
+            isTornDown = true
+            observations.forEach { $0.invalidate() }
+            observations.removeAll()
         }
 
         func observe(_ webView: WKWebView) {
+            observations.forEach { $0.invalidate() }
             observations = [
                 webView.observe(\.url, options: [.new]) { [weak self] view, _ in
                     Task { @MainActor [weak self, weak view] in
-                        guard let self, let view else { return }
+                        guard let self, !self.isTornDown, let view else { return }
                         self.emit(view)
                     }
                 },
                 webView.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
                     Task { @MainActor [weak self, weak view] in
-                        guard let self, let view else { return }
+                        guard let self, !self.isTornDown, let view else { return }
                         self.emit(view)
                     }
                 },
                 webView.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
                     Task { @MainActor [weak self, weak view] in
-                        guard let self, let view else { return }
+                        guard let self, !self.isTornDown, let view else { return }
                         self.emit(view)
                     }
                 },
                 webView.observe(\.canGoBack, options: [.new]) { [weak self] view, _ in
                     Task { @MainActor [weak self, weak view] in
-                        guard let self, let view else { return }
+                        guard let self, !self.isTornDown, let view else { return }
                         self.emit(view)
                     }
                 },
@@ -194,6 +267,7 @@ private struct GoogleAuthWebView: UIViewRepresentable {
         }
 
         private func emit(_ webView: WKWebView) {
+            guard !isTornDown else { return }
             onStateUpdate(
                 webView.url?.host ?? "",
                 webView.isLoading,
@@ -203,6 +277,7 @@ private struct GoogleAuthWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard !isTornDown else { return }
             emit(webView)
             guard let host = webView.url?.host?.lowercased() else { return }
             let reachedGoogleAccount = host == "myaccount.google.com"
@@ -210,8 +285,9 @@ private struct GoogleAuthWebView: UIViewRepresentable {
             guard reachedGoogleAccount else { return }
 
             Task { @MainActor [weak self, weak webView] in
-                guard let self, let webView else { return }
+                guard let self, !self.isTornDown, let webView else { return }
                 let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
+                guard !self.isTornDown else { return }
                 let hasAuthCookie = cookies.contains { cookie in
                     let dom = cookie.domain.lowercased()
                     return (dom == "google.com" || dom.hasSuffix(".google.com"))
@@ -250,7 +326,15 @@ private struct GoogleAuthWebView: UIViewRepresentable {
                     extractedEmail = e.isEmpty ? nil : e
                 }
 
+                guard !self.isTornDown else { return }
                 self.onSignedInDetected(extractedName, extractedEmail)
+            }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard !isTornDown else { return }
+            if webView.url != nil {
+                webView.reload()
             }
         }
 
@@ -260,10 +344,16 @@ private struct GoogleAuthWebView: UIViewRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
+            guard !isTornDown else { return nil }
             if let url = navigationAction.request.url {
                 webView.load(URLRequest(url: url))
             }
             return nil
+        }
+
+        func webViewDidClose(_ webView: WKWebView) {
+            guard !isTornDown else { return }
+            onWindowCloseRequested()
         }
     }
 }
