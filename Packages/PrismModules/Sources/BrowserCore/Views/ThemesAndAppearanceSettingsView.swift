@@ -1,6 +1,7 @@
 import PhotosUI
 import PrismCore
 import SwiftUI
+import UIKit
 
 public struct ThemesAndAppearanceSettingsView: View {
     @Bindable private var store: BrowserStore

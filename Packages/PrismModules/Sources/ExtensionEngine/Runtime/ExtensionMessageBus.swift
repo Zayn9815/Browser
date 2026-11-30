@@ -11,8 +11,8 @@ public final class ExtensionMessageBus: ExtensionReplyHandling {
     private weak var tabHost: (any ExtensionTabHost)?
     private let urlSession: URLSession
 
-    public var onStorageChanged: ((_ extensionID: String, _ area: ExtensionStorageArea, _ changes: [String: StorageChange]) -> Void)?
-    public var onRuntimeMessage: ((_ extensionID: String, _ payload: Any) async -> Any?)?
+    public var onStorageChanged: (@MainActor (_ extensionID: String, _ area: ExtensionStorageArea, _ changes: [String: StorageChange]) -> Void)?
+    public var onRuntimeMessage: (@MainActor (_ extensionID: String, _ payload: Any) async -> Any?)?
 
     public init(
         registryStore: ExtensionRegistryStore,
