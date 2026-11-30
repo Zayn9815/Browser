@@ -19,16 +19,37 @@ public enum YTDLPExtractorError: LocalizedError, Sendable {
     }
 }
 
+private final class YTDLPCancelState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func markCancelled() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+}
+
 /// Strictly lazy on-device `yt-dlp` metadata extractor running off the main thread.
 /// Never starts Python at app launch; only initializes `YTDLP.shared` on the first user-initiated request.
 public final class YTDLPExtractorService: Sendable {
     public static let shared = YTDLPExtractorService()
 
-    private let workerQueue = DispatchQueue(
-        label: "com.prismdm.ytdlp.extractor",
-        qos: .userInitiated,
-        attributes: .concurrent
+    internal static let pythonExecutionQueue = DispatchQueue(
+        label: "com.prismdm.ytdlp.python.serial",
+        qos: .userInitiated
     )
+
+    private static var ephemeralCookieDirectoryURL: URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("PrismYTDLPCookies", isDirectory: true)
+    }
 
     public init() {}
 
@@ -70,47 +91,67 @@ public final class YTDLPExtractorService: Sendable {
             isPrivateContext: isPrivate
         )
 
-        return try await withCheckedThrowingContinuation { continuation in
-            workerQueue.async {
-                let tempCookieURL = Self.writeEphemeralNetscapeCookies(from: sessionContext)
-                defer {
-                    if let tempCookieURL {
-                        try? FileManager.default.removeItem(at: tempCookieURL)
-                    }
-                }
+        let runID = UUID().uuidString
+        let cancelState = YTDLPCancelState()
 
-                var args: [String] = [
-                    "-J",
-                    "--no-playlist",
-                    "--no-warnings",
-                    "--no-check-certificates",
-                ]
-                if let ua = sessionContext?.userAgent, !ua.isEmpty {
-                    args.append(contentsOf: ["--user-agent", ua])
-                }
-                if let referer = sessionContext?.pageReferer?.absoluteString, !referer.isEmpty {
-                    args.append(contentsOf: ["--referer", referer])
-                }
-                if let tempCookieURL {
-                    args.append(contentsOf: ["--cookies", tempCookieURL.path])
-                }
-                args.append(url.absoluteString)
-
-                do {
-                    let output = try YTDLP.shared.run(args)
-                    guard output.code == 0, !output.stdout.isEmpty else {
-                        let errMsg = output.errorMessage ?? "yt-dlp exited with code \(output.code)"
-                        PrismLogCenter.record(.error, category: .downloader, "yt-dlp extract failed: \(errMsg)", isPrivateContext: isPrivate)
-                        continuation.resume(throwing: YTDLPExtractorError.extractionFailed(errMsg))
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                Self.pythonExecutionQueue.async {
+                    if cancelState.isCancelled {
+                        continuation.resume(throwing: CancellationError())
                         return
                     }
-                    let info = try Self.parseMediaInfo(fromJSONData: Data(output.stdout.utf8), sourceURL: url)
-                    continuation.resume(returning: info)
-                } catch {
-                    PrismLogCenter.record(.error, category: .downloader, "yt-dlp error: \(error.localizedDescription)", isPrivateContext: isPrivate)
-                    continuation.resume(throwing: error)
+
+                    let tempCookieURL = Self.writeEphemeralNetscapeCookies(from: sessionContext)
+                    defer {
+                        if let tempCookieURL {
+                            try? FileManager.default.removeItem(at: tempCookieURL)
+                        }
+                    }
+
+                    var args: [String] = [
+                        "-J",
+                        "--no-playlist",
+                        "--no-warnings",
+                    ]
+                    if let ua = sessionContext?.userAgent, !ua.isEmpty {
+                        args.append(contentsOf: ["--user-agent", ua])
+                    }
+                    if let referer = sessionContext?.pageReferer?.absoluteString, !referer.isEmpty {
+                        args.append(contentsOf: ["--referer", referer])
+                    }
+                    if let tempCookieURL {
+                        args.append(contentsOf: ["--cookies", tempCookieURL.path])
+                    }
+                    args.append(url.absoluteString)
+
+                    do {
+                        let output = try YTDLP.shared.run(args, id: runID) { _, _ in }
+                        if cancelState.isCancelled || output.code == 130 {
+                            continuation.resume(throwing: CancellationError())
+                            return
+                        }
+                        guard output.code == 0, !output.stdout.isEmpty else {
+                            let errMsg = output.errorMessage ?? "yt-dlp exited with code \(output.code)"
+                            PrismLogCenter.record(.error, category: .downloader, "yt-dlp extract failed: \(errMsg)", isPrivateContext: isPrivate)
+                            continuation.resume(throwing: YTDLPExtractorError.extractionFailed(errMsg))
+                            return
+                        }
+                        let info = try Self.parseMediaInfo(fromJSONData: Data(output.stdout.utf8), sourceURL: url)
+                        continuation.resume(returning: info)
+                    } catch {
+                        if cancelState.isCancelled {
+                            continuation.resume(throwing: CancellationError())
+                        } else {
+                            PrismLogCenter.record(.error, category: .downloader, "yt-dlp error: \(error.localizedDescription)", isPrivateContext: isPrivate)
+                            continuation.resume(throwing: error)
+                        }
+                    }
                 }
             }
+        } onCancel: {
+            cancelState.markCancelled()
+            YTDLP.shared.cancel(id: runID)
         }
     }
 
@@ -367,33 +408,69 @@ public final class YTDLPExtractorService: Sendable {
 
     // MARK: - Ephemeral Netscape Cookie Export (Zero Disk Retention / Zero Logging)
 
-    public static func writeEphemeralNetscapeCookies(from sessionContext: BrowserSessionContext?) -> URL? {
+    public static func sweepStaleEphemeralCookies() {
+        let fm = FileManager.default
+        let dir = ephemeralCookieDirectoryURL
+        guard let contents = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return
+        }
+        for fileURL in contents {
+            try? fm.removeItem(at: fileURL)
+        }
+    }
+
+    public static func writeEphemeralNetscapeCookies(
+        from sessionContext: BrowserSessionContext?,
+        now: Date = .now
+    ) -> URL? {
         guard let cookies = sessionContext?.cookies, !cookies.isEmpty else {
             return nil
         }
 
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PrismYTDLPCookies", isDirectory: true)
+        let dir = ephemeralCookieDirectoryURL
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let fileURL = dir.appendingPathComponent("\(UUID().uuidString).txt")
 
+        let nowUnix = now.timeIntervalSince1970
         var lines: [String] = ["# Netscape HTTP Cookie File"]
         for cookie in cookies where !cookie.name.isEmpty && !cookie.domain.isEmpty {
-            let includeSubdomains = cookie.isHostOnly ? "FALSE" : "TRUE"
             let domain = (!cookie.isHostOnly && !cookie.domain.hasPrefix(".")) ? ".\(cookie.domain)" : cookie.domain
             let path = cookie.path.isEmpty ? "/" : cookie.path
+            guard !containsForbiddenNetscapeCookieScalars(domain),
+                  !containsForbiddenNetscapeCookieScalars(path),
+                  !containsForbiddenNetscapeCookieScalars(cookie.name),
+                  !containsForbiddenNetscapeCookieScalars(cookie.value) else {
+                continue
+            }
+
+            let expiry: Int64
+            if let exp = cookie.expiresAtUnix {
+                guard exp.isFinite, exp > nowUnix, exp < Double(Int64.max) else {
+                    continue
+                }
+                expiry = Int64(exp)
+            } else {
+                expiry = 0
+            }
+
+            let includeSubdomains = cookie.isHostOnly ? "FALSE" : "TRUE"
             let secure = cookie.isSecure ? "TRUE" : "FALSE"
-            let expiry = Int(cookie.expiresAtUnix ?? 0)
             lines.append("\(domain)\t\(includeSubdomains)\t\(path)\t\(secure)\t\(expiry)\t\(cookie.name)\t\(cookie.value)")
         }
         guard lines.count > 1 else { return nil }
         let payload = lines.joined(separator: "\n") + "\n"
         do {
-            try payload.write(to: fileURL, atomically: true, encoding: .utf8)
+            try Data(payload.utf8).write(to: fileURL, options: [.atomic, .completeFileProtection])
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
             return fileURL
         } catch {
             return nil
+        }
+    }
+
+    private static func containsForbiddenNetscapeCookieScalars(_ value: String) -> Bool {
+        value.unicodeScalars.contains { scalar in
+            scalar.value == 0x0D || scalar.value == 0x0A || scalar.value == 0x09 || scalar.value == 0x00
         }
     }
 }

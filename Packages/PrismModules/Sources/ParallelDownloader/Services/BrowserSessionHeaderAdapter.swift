@@ -91,60 +91,20 @@ public struct BrowserSessionHeaderAdapter: Sendable {
         guard let session else { return nil }
 
         let validCookies = filterValidCookies(session.cookies, for: targetURL, now: now)
+        let ua = sanitizedUserAgent(from: session)
+        let referer = sanitizedReferer(from: session, for: targetURL)
+        let origin = sanitizedOrigin(from: session, for: targetURL)
 
-        let sanitizedUA: String? = {
-            guard let ua = session.userAgent?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !ua.isEmpty,
-                  isSafeHeaderScalarString(ua),
-                  ua.utf8.count <= Self.maxUserAgentUTF8Bytes else {
-                return nil
-            }
-            return ua
-        }()
-
-        let sanitizedReferer: URL? = {
-            guard let ref = session.pageReferer,
-                  let refScheme = ref.scheme?.lowercased(),
-                  ["http", "https"].contains(refScheme),
-                  ref.user == nil,
-                  ref.password == nil,
-                  isSafeHeaderScalarString(ref.absoluteString) else {
-                return nil
-            }
-            // Enforce HTTPS -> HTTP downgrade safety
-            if refScheme == "https" && targetURL.scheme?.lowercased() != "https" {
-                return nil
-            }
-            return ref
-        }()
-
-        let sanitizedOrigin: String? = {
-            guard let raw = session.origin?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty,
-                  raw.utf8.count <= Self.maxOriginUTF8Bytes,
-                  isSafeHeaderScalarString(raw) else {
-                return nil
-            }
-            let lower = raw.lowercased()
-            guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else {
-                return nil
-            }
-            if lower.hasPrefix("https://") && targetURL.scheme?.lowercased() != "https" {
-                return nil
-            }
-            return raw
-        }()
-
-        if validCookies.isEmpty && sanitizedUA == nil && sanitizedReferer == nil && sanitizedOrigin == nil {
+        if validCookies.isEmpty && ua == nil && referer == nil && origin == nil {
             return nil
         }
 
         return DownloadRequestContext(
             cookies: validCookies,
-            userAgent: sanitizedUA,
-            referrer: sanitizedReferer,
+            userAgent: ua,
+            referrer: referer,
             referrerPolicy: .fullURL,
-            origin: sanitizedOrigin
+            origin: origin
         )
     }
 
@@ -157,29 +117,15 @@ public struct BrowserSessionHeaderAdapter: Sendable {
         guard let session else { return "" }
         var lines: [String] = []
 
-        if let ua = session.userAgent?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !ua.isEmpty,
-           isSafeHeaderScalarString(ua) {
+        if let ua = sanitizedUserAgent(from: session) {
             lines.append("User-Agent: \(ua)")
         }
 
-        if let ref = session.pageReferer,
-           let refScheme = ref.scheme?.lowercased(),
-           ["http", "https"].contains(refScheme),
-           !(refScheme == "https" && targetURL.scheme?.lowercased() != "https"),
-           isSafeHeaderScalarString(ref.absoluteString) {
-            var comps = URLComponents(url: ref, resolvingAgainstBaseURL: false)
-            comps?.fragment = nil
-            if let cleanRef = comps?.url?.absoluteString {
-                lines.append("Referer: \(cleanRef)")
-            }
+        if let referer = sanitizedReferer(from: session, for: targetURL) {
+            lines.append("Referer: \(referer.absoluteString)")
         }
 
-        if let origin = session.origin?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !origin.isEmpty,
-           isSafeHeaderScalarString(origin),
-           (origin.lowercased().hasPrefix("http://") || origin.lowercased().hasPrefix("https://")),
-           !(origin.lowercased().hasPrefix("https://") && targetURL.scheme?.lowercased() != "https") {
+        if let origin = sanitizedOrigin(from: session, for: targetURL) {
             lines.append("Origin: \(origin)")
         }
 
@@ -208,29 +154,15 @@ public struct BrowserSessionHeaderAdapter: Sendable {
         guard let session else { return [:] }
         var headers: [String: String] = [:]
 
-        if let ua = session.userAgent?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !ua.isEmpty,
-           isSafeHeaderScalarString(ua) {
+        if let ua = sanitizedUserAgent(from: session) {
             headers["User-Agent"] = ua
         }
 
-        if let ref = session.pageReferer,
-           let refScheme = ref.scheme?.lowercased(),
-           ["http", "https"].contains(refScheme),
-           !(refScheme == "https" && targetURL.scheme?.lowercased() != "https"),
-           isSafeHeaderScalarString(ref.absoluteString) {
-            var comps = URLComponents(url: ref, resolvingAgainstBaseURL: false)
-            comps?.fragment = nil
-            if let cleanRef = comps?.url?.absoluteString {
-                headers["Referer"] = cleanRef
-            }
+        if let referer = sanitizedReferer(from: session, for: targetURL) {
+            headers["Referer"] = referer.absoluteString
         }
 
-        if let origin = session.origin?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !origin.isEmpty,
-           isSafeHeaderScalarString(origin),
-           (origin.lowercased().hasPrefix("http://") || origin.lowercased().hasPrefix("https://")),
-           !(origin.lowercased().hasPrefix("https://") && targetURL.scheme?.lowercased() != "https") {
+        if let origin = sanitizedOrigin(from: session, for: targetURL) {
             headers["Origin"] = origin
         }
 
@@ -261,7 +193,61 @@ public struct BrowserSessionHeaderAdapter: Sendable {
         }
     }
 
+    // MARK: - Unified Header Sanitizers
+
+    private func sanitizedUserAgent(from session: BrowserSessionContext) -> String? {
+        guard let ua = session.userAgent?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !ua.isEmpty,
+              isSafeHeaderScalarString(ua),
+              ua.utf8.count <= Self.maxUserAgentUTF8Bytes else {
+            return nil
+        }
+        return ua
+    }
+
+    private func sanitizedReferer(from session: BrowserSessionContext, for targetURL: URL) -> URL? {
+        guard let ref = session.pageReferer,
+              let refScheme = ref.scheme?.lowercased(),
+              ["http", "https"].contains(refScheme),
+              ref.user == nil,
+              ref.password == nil,
+              isSafeHeaderScalarString(ref.absoluteString) else {
+            return nil
+        }
+        // Enforce HTTPS -> HTTP downgrade safety
+        if refScheme == "https" && targetURL.scheme?.lowercased() != "https" {
+            return nil
+        }
+        var comps = URLComponents(url: ref, resolvingAgainstBaseURL: false)
+        if comps?.user != nil || comps?.password != nil {
+            return nil
+        }
+        comps?.fragment = nil
+        guard let cleanURL = comps?.url,
+              isSafeHeaderScalarString(cleanURL.absoluteString) else {
+            return nil
+        }
+        return cleanURL
+    }
+
+    private func sanitizedOrigin(from session: BrowserSessionContext, for targetURL: URL) -> String? {
+        guard let raw = session.origin?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              raw.utf8.count <= Self.maxOriginUTF8Bytes,
+              isSafeHeaderScalarString(raw) else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else {
+            return nil
+        }
+        if lower.hasPrefix("https://") && targetURL.scheme?.lowercased() != "https" {
+            return nil
+        }
+        return raw
+    }
+
     private func isSafeHeaderScalarString(_ value: String) -> Bool {
-        !value.unicodeScalars.contains { $0.value < 32 || $0.value == 127 }
+        value.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value <= 0x7E }
     }
 }
