@@ -10,15 +10,15 @@ public struct ExtensionDetailSheet: View {
 
     private let extensionID: String
     private let isDeveloperMode: Bool
-    private let onOpenCodeEditor: (@MainActor (String) -> Void)?
-    private let onOpenPopup: (@MainActor (String) -> Void)?
+    private let onOpenCodeEditor: ((String) -> Void)?
+    private let onOpenPopup: ((String) -> Void)?
 
     public init(
         coordinator: ExtensionRuntimeCoordinator,
         extensionID: String,
         isDeveloperMode: Bool,
-        onOpenCodeEditor: (@MainActor (String) -> Void)? = nil,
-        onOpenPopup: (@MainActor (String) -> Void)? = nil
+        onOpenCodeEditor: ((String) -> Void)? = nil,
+        onOpenPopup: ((String) -> Void)? = nil
     ) {
         self.coordinator = coordinator
         self.extensionID = extensionID
@@ -177,10 +177,10 @@ public struct ExtensionDetailSheet: View {
                 titleVisibility: .visible
             ) {
                 Button("Uninstall", role: .destructive) {
-                    Task {
+                    Task { @MainActor in
                         try? await coordinator.uninstall(extensionID: extensionID)
-                        dismiss()
                     }
+                    dismiss()
                 }
                 Button("Cancel", role: .cancel) {}
             }

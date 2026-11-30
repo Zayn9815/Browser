@@ -239,7 +239,7 @@ public enum GMConnectPolicy: Sendable {
 
 /// URLSessionTaskDelegate that re-validates every HTTP redirect hop against `GMConnectPolicy`
 /// and enforces `httpShouldHandleCookies = false` on redirected requests.
-public final class GMConnectRedirectValidator: NSObject, URLSessionTaskDelegate, Sendable {
+public final class GMConnectRedirectValidator: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let pageURL: URL?
     private let connectDomains: [String]
     private let isDeveloperMode: Bool
