@@ -432,7 +432,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
 
             if store.translationService.isBannerVisible {
                 translationBanner(tokens: tokens)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 14)
                     .padding(.top, isTopBarMode ? 0 : 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -464,12 +464,12 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                     audioCenter: audioCenter,
                     onOpenDownloads: { store.presentSheet(.downloads) }
                 )
-                .padding(.horizontal, 12)
-                .padding(.bottom, isTopBarMode ? 12 : 2)
+                .padding(.horizontal, 14)
+                .padding(.bottom, isTopBarMode ? 10 : 2)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Bottom Omnibox mode (default) with ergonomic Home-bar cushion (+12 pt above safe area)
+            // Bottom Omnibox + 5-Button Navigation Dock comfortably above Home Indicator
             if !isTopBarMode {
                 if !store.isChromeMinimized || store.isOmniboxExpanded || store.activeTab.urlString.isEmpty {
                     FloatingOmniboxBar(
@@ -480,11 +480,12 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
                     collapsedRevealPill(tokens: tokens)
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 8)
                         .transition(.opacity)
                 }
             }
         }
+        .padding(.top, 4)
     }
 
     private func tabHistorySheet(tokens: PrismThemeTokens) -> some View {
