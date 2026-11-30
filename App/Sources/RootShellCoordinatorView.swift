@@ -21,6 +21,7 @@ public struct RootShellCoordinatorView: View {
     @State private var activePlayerHandoff: FullscreenPlaybackHandoff?
     @State private var qualityPickerItem: InterceptedMediaItem?
     @State private var ytdlpPickerRequest: YTDLPPickerRequest?
+    @State private var pendingExternalDownloadURL: URL?
 
     public init(
         browserStore: BrowserStore,
@@ -137,6 +138,24 @@ public struct RootShellCoordinatorView: View {
                 }
             )
         }
+        .alert(
+            "Start External Download?",
+            isPresented: Binding(
+                get: { pendingExternalDownloadURL != nil },
+                set: { if !$0 { pendingExternalDownloadURL = nil } }
+            ),
+            presenting: pendingExternalDownloadURL
+        ) { targetURL in
+            Button("Download") {
+                pendingExternalDownloadURL = nil
+                enqueueConfirmedExternalDownload(targetURL)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingExternalDownloadURL = nil
+            }
+        } message: { targetURL in
+            Text("PrismDM received a link from another app to download from \(targetURL.host ?? targetURL.absoluteString):\n\n\(targetURL.absoluteString)")
+        }
         .onOpenURL { incomingURL in
             handleIncomingURL(incomingURL)
         }
@@ -219,6 +238,38 @@ public struct RootShellCoordinatorView: View {
         }
     }
 
+    private func enqueueConfirmedExternalDownload(_ parsed: URL) {
+        selectedTab = .downloads
+        Task { @MainActor in
+            let lower = parsed.absoluteString.lowercased()
+            if lower.contains(".m3u8") || lower.contains(".mpd") {
+                _ = try? await downloadStore.enqueueHLSStreamMux(
+                    manifestURL: parsed,
+                    variantTitle: nil,
+                    sessionContext: nil
+                )
+            } else {
+                _ = try? await downloadStore.enqueueHTTPDownload(
+                    url: parsed,
+                    sessionContext: nil,
+                    preferredEngine: nil,
+                    connectionLimit: nil,
+                    bandwidthLimitBytesPerSec: nil
+                )
+            }
+        }
+    }
+
+    private func isValidWebURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
     private func handleIncomingURL(_ url: URL) {
         if url.isFileURL {
             handleIncomingDocumentURL(url)
@@ -227,6 +278,7 @@ public struct RootShellCoordinatorView: View {
 
         let scheme = url.scheme?.lowercased() ?? ""
         if scheme == "http" || scheme == "https" {
+            guard isValidWebURL(url) else { return }
             selectedTab = .browser
             browserStore.createTab(url: url, isIncognito: false, activate: true)
             return
@@ -235,28 +287,11 @@ public struct RootShellCoordinatorView: View {
         if scheme == "prismdm",
            let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let rawTarget = components.queryItems?.first(where: { $0.name == "url" })?.value,
-           let parsed = URL(string: rawTarget) {
+           let parsed = URL(string: rawTarget),
+           isValidWebURL(parsed) {
             let action = (url.host ?? "").lowercased()
             if action == "download" {
-                selectedTab = .downloads
-                Task { @MainActor in
-                    let lower = parsed.absoluteString.lowercased()
-                    if lower.contains(".m3u8") || lower.contains(".mpd") {
-                        _ = try? await downloadStore.enqueueHLSStreamMux(
-                            manifestURL: parsed,
-                            variantTitle: nil,
-                            sessionContext: nil
-                        )
-                    } else {
-                        _ = try? await downloadStore.enqueueHTTPDownload(
-                            url: parsed,
-                            sessionContext: nil,
-                            preferredEngine: nil,
-                            connectionLimit: nil,
-                            bandwidthLimitBytesPerSec: nil
-                        )
-                    }
-                }
+                pendingExternalDownloadURL = parsed
             } else {
                 selectedTab = .browser
                 browserStore.createTab(url: parsed, isIncognito: false, activate: true)
@@ -272,19 +307,19 @@ public struct RootShellCoordinatorView: View {
             defer {
                 if accessed { fileURL.stopAccessingSecurityScopedResource() }
             }
-            if let imported = try? await VaultFileService.shared.registerCompletedFile(
-                at: fileURL,
+            if let finalURL = try? await VaultFileService.shared.importExternalFile(
+                from: fileURL,
                 preferredFilename: fileURL.lastPathComponent,
-                mimeType: nil,
-                sourceURL: nil,
-                isPrivate: false
-            ), let root = try? VaultFileService.shared.vaultRootURL(isPrivate: false) {
-                let finalURL = root.appendingPathComponent(imported.relativePath)
+                intoFolderRelativePath: "",
+                isPrivate: false,
+                deleteSourceIfTemporary: false
+            ) {
+                let displayName = finalURL.lastPathComponent
                 if kind == .video || kind == .audio {
-                    presentLocalMediaInPlayer(fileURL: finalURL, title: imported.displayName)
+                    presentLocalMediaInPlayer(fileURL: finalURL, title: displayName)
                 } else {
                     selectedTab = .vault
-                    browserStore.showToast("Imported \(imported.displayName) to Vault")
+                    browserStore.showToast("Imported \(displayName) to Vault")
                 }
             }
         }

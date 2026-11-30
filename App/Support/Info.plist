@@ -56,7 +56,9 @@
 	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoads</key>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+		<key>NSAllowsArbitraryLoadsInMedia</key>
 		<true/>
 	</dict>
 	<key>NSFaceIDUsageDescription</key>
@@ -77,8 +79,6 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>prismdm</string>
-				<string>http</string>
-				<string>https</string>
 			</array>
 		</dict>
 	</array>
