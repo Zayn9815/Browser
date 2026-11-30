@@ -18,6 +18,11 @@ private struct PersistedHLSTaskRecord: Codable, Sendable {
     let createdAt: Date
 }
 
+private struct ActiveTaskHandle {
+    let generation: UUID
+    let task: Task<Void, Never>
+}
+
 @Observable
 @MainActor
 public final class ParallelDownloadStore: ParallelDownloadCoordinating {
@@ -113,10 +118,10 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
     private var sdmObservationTask: Task<Void, Never>?
     private var sdmSnapshotsByID: [UUID: UnifiedDownloadItem] = [:]
     private var hlsItemsByID: [UUID: UnifiedDownloadItem] = [:]
-    private var hlsActiveTasks: [UUID: Task<Void, Never>] = [:]
+    private var hlsActiveTasks: [UUID: ActiveTaskHandle] = [:]
     private var hlsRetryInputs: [UUID: (url: URL, title: String?, session: BrowserSessionContext?, outputURL: URL)] = [:]
     private var ytdlpItemsByID: [UUID: UnifiedDownloadItem] = [:]
-    private var ytdlpActiveTasks: [UUID: Task<Void, Never>] = [:]
+    private var ytdlpActiveTasks: [UUID: ActiveTaskHandle] = [:]
     private var ytdlpRetryInputs: [UUID: (mediaInfo: YTDLPMediaInfo, format: YTDLPFormatOption, preferDirect: Bool, isPrivate: Bool, session: BrowserSessionContext?)] = [:]
     private var incognitoFlagsByTaskID: [UUID: Bool] = [:]
     private var registeredCompletedIDs: Set<UUID> = []
@@ -158,6 +163,7 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
         let savedCap = UserDefaults.standard.object(forKey: Self.bandwidthPrefKey) as? Int64
         self.globalBandwidthLimitBytesPerSec = savedCap.map { UInt64(max(0, $0)) } ?? 0
 
+        YTDLPExtractorService.sweepStaleEphemeralCookies()
         restorePersistedHLSHistory()
         startSDMCoreEngine()
     }
@@ -171,11 +177,16 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
         sdmObservationTask = nil
         deferredFlushTask?.cancel()
         deferredFlushTask = nil
-        for (id, task) in hlsActiveTasks {
+        for (id, handle) in hlsActiveTasks {
             await hlsWorker.cancelTask(id)
-            task.cancel()
+            handle.task.cancel()
         }
         hlsActiveTasks.removeAll()
+        for (id, handle) in ytdlpActiveTasks {
+            await ytdlpWorker.cancel(taskID: id)
+            handle.task.cancel()
+        }
+        ytdlpActiveTasks.removeAll()
         await sdmManager?.shutdown()
     }
 
@@ -281,6 +292,10 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
         outputURL: URL,
         isIncognito: Bool
     ) {
+        if let prior = hlsActiveTasks.removeValue(forKey: taskID) {
+            prior.task.cancel()
+        }
+
         incognitoFlagsByTaskID[taskID] = isIncognito
         hlsRetryInputs[taskID] = (manifestURL, variantTitle, sessionContext, outputURL)
 
@@ -313,29 +328,65 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
         publishMergedItems(forceImmediate: true)
         persistHLSHistory()
 
+        let generation = UUID()
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            await self.hlsWorker.cancelTask(taskID)
+            guard self.hlsActiveTasks[taskID]?.generation == generation, !Task.isCancelled else { return }
+
             let stream = await self.hlsWorker.startRemux(
                 taskID: taskID,
                 sourceURL: manifestURL,
                 outputURL: outputURL,
                 crlfHeaders: crlfHeaders,
                 httpHeaders: httpHeaders,
+                sessionContext: sessionContext,
                 connectionLimit: connections,
                 isPrivateContext: isIncognito
             )
             for await event in stream {
+                guard self.hlsActiveTasks[taskID]?.generation == generation, !Task.isCancelled else { break }
                 self.handleHLSMuxEvent(event, isIncognito: isIncognito)
             }
-            self.hlsActiveTasks.removeValue(forKey: taskID)
+            if self.hlsActiveTasks[taskID]?.generation == generation {
+                self.hlsActiveTasks.removeValue(forKey: taskID)
+            }
         }
-        hlsActiveTasks[taskID] = task
+        hlsActiveTasks[taskID] = ActiveTaskHandle(generation: generation, task: task)
     }
 
     public func pause(_ id: UUID) async throws {
+        if ytdlpItemsByID[id] != nil {
+            await ytdlpWorker.cancel(taskID: id)
+            ytdlpActiveTasks[id]?.task.cancel()
+            ytdlpActiveTasks.removeValue(forKey: id)
+            etaSmoother.reset(taskID: id)
+            if let existing = ytdlpItemsByID[id] {
+                ytdlpItemsByID[id] = UnifiedDownloadItem(
+                    id: existing.id,
+                    backend: existing.backend,
+                    sourceURL: existing.sourceURL,
+                    resolvedFilename: existing.resolvedFilename,
+                    destinationURL: existing.destinationURL,
+                    state: .paused,
+                    totalBytes: existing.totalBytes,
+                    isTotalBytesEstimated: existing.isTotalBytesEstimated,
+                    downloadedBytes: existing.downloadedBytes,
+                    speedBytesPerSecond: 0,
+                    etaSeconds: nil,
+                    formattedETALabel: "",
+                    mediaProgressFraction: existing.mediaProgressFraction,
+                    segments: existing.segments,
+                    errorMessage: nil,
+                    createdAt: existing.createdAt
+                )
+                publishMergedItems(forceImmediate: true)
+            }
+            return
+        }
         if hlsItemsByID[id] != nil {
             await hlsWorker.cancelTask(id)
-            hlsActiveTasks[id]?.cancel()
+            hlsActiveTasks[id]?.task.cancel()
             hlsActiveTasks.removeValue(forKey: id)
             etaSmoother.reset(taskID: id)
             if let existing = hlsItemsByID[id] {
@@ -366,6 +417,17 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
     }
 
     public func resume(_ id: UUID) async throws {
+        if ytdlpItemsByID[id] != nil, let retryInput = ytdlpRetryInputs[id] {
+            launchYTDLPTask(
+                taskID: id,
+                mediaInfo: retryInput.mediaInfo,
+                format: retryInput.format,
+                preferDirect: retryInput.preferDirect,
+                isPrivate: retryInput.isPrivate,
+                sessionContext: retryInput.session
+            )
+            return
+        }
         if let retryInput = hlsRetryInputs[id] {
             // Keeps taskID intact so FFmpegHLSMuxerWorker resumes from downloaded HLSParts/<taskID>/ segments!
             launchHLSTask(
@@ -412,7 +474,10 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
         isPrivate: Bool,
         sessionContext: BrowserSessionContext?
     ) {
-        ytdlpActiveTasks[taskID]?.cancel()
+        if let prior = ytdlpActiveTasks.removeValue(forKey: taskID) {
+            prior.task.cancel()
+        }
+
         let safeStem = mediaInfo.title
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
@@ -443,9 +508,41 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
         publishMergedItems(forceImmediate: true)
 
         let connLimit = defaultConnectionsPerDownload
-        ytdlpActiveTasks[taskID] = Task { @MainActor [weak self] in
+        let generation = UUID()
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            guard let outputDir = try? self.vaultService.vaultRootURL(isPrivate: isPrivate) else { return }
+            await self.ytdlpWorker.cancel(taskID: taskID)
+            guard self.ytdlpActiveTasks[taskID]?.generation == generation, !Task.isCancelled else { return }
+
+            let outputDir: URL
+            do {
+                outputDir = try self.vaultService.vaultRootURL(isPrivate: isPrivate)
+            } catch {
+                self.ytdlpItemsByID[taskID] = UnifiedDownloadItem(
+                    id: taskID,
+                    backend: initialBackend,
+                    sourceURL: mediaInfo.sourceURL,
+                    resolvedFilename: filename,
+                    destinationURL: nil,
+                    state: .failed,
+                    totalBytes: format.estimatedBytes,
+                    isTotalBytesEstimated: true,
+                    downloadedBytes: 0,
+                    speedBytesPerSecond: 0,
+                    etaSeconds: nil,
+                    formattedETALabel: "",
+                    mediaProgressFraction: 0,
+                    segments: [],
+                    errorMessage: error.localizedDescription,
+                    createdAt: createdAt
+                )
+                self.publishMergedItems(forceImmediate: true)
+                if self.ytdlpActiveTasks[taskID]?.generation == generation {
+                    self.ytdlpActiveTasks.removeValue(forKey: taskID)
+                }
+                return
+            }
+
             let stream = await self.ytdlpWorker.startDownload(
                 taskID: taskID,
                 mediaInfo: mediaInfo,
@@ -458,7 +555,7 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
             )
 
             for await event in stream {
-                guard !Task.isCancelled else { break }
+                guard self.ytdlpActiveTasks[taskID]?.generation == generation, !Task.isCancelled else { break }
                 let isActive = (event.state == .downloading || event.state == .probing || event.state == .finalizing || event.state == .queued)
                 let smoothed = self.etaSmoother.update(
                     taskID: taskID,
@@ -500,14 +597,17 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
                     )
                 }
             }
-            self.ytdlpActiveTasks.removeValue(forKey: taskID)
+            if self.ytdlpActiveTasks[taskID]?.generation == generation {
+                self.ytdlpActiveTasks.removeValue(forKey: taskID)
+            }
         }
+        ytdlpActiveTasks[taskID] = ActiveTaskHandle(generation: generation, task: task)
     }
 
     public func cancel(_ id: UUID) async throws {
         if ytdlpItemsByID[id] != nil {
             await ytdlpWorker.cancel(taskID: id)
-            ytdlpActiveTasks[id]?.cancel()
+            ytdlpActiveTasks[id]?.task.cancel()
             ytdlpActiveTasks.removeValue(forKey: id)
             etaSmoother.reset(taskID: id)
             if let existing = ytdlpItemsByID[id] {
@@ -535,7 +635,7 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
         }
         if hlsItemsByID[id] != nil {
             await hlsWorker.cancelTask(id)
-            hlsActiveTasks[id]?.cancel()
+            hlsActiveTasks[id]?.task.cancel()
             hlsActiveTasks.removeValue(forKey: id)
             etaSmoother.reset(taskID: id)
             FFmpegHLSMuxerWorker.removeStagingDirectory(for: id)
@@ -599,7 +699,7 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
     public func removeFromHistory(_ id: UUID) async throws {
         if ytdlpItemsByID[id] != nil {
             await ytdlpWorker.cancel(taskID: id)
-            ytdlpActiveTasks[id]?.cancel()
+            ytdlpActiveTasks[id]?.task.cancel()
             ytdlpActiveTasks.removeValue(forKey: id)
             ytdlpItemsByID.removeValue(forKey: id)
             ytdlpRetryInputs.removeValue(forKey: id)
@@ -609,7 +709,7 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
         }
         if hlsItemsByID[id] != nil {
             await hlsWorker.cancelTask(id)
-            hlsActiveTasks[id]?.cancel()
+            hlsActiveTasks[id]?.task.cancel()
             hlsActiveTasks.removeValue(forKey: id)
             hlsItemsByID.removeValue(forKey: id)
             hlsRetryInputs.removeValue(forKey: id)
@@ -797,7 +897,7 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
         )
         hlsItemsByID[event.taskID] = updated
 
-        let isTerminal = (event.state == .completed || event.state == .failed || event.state == .cancelled)
+        let isTerminal = (event.state == .completed || event.state == .failed || event.state == .cancelled || event.state == .paused)
         publishMergedItems(forceImmediate: isTerminal || event.state == .finalizing)
 
         if isTerminal {
@@ -885,20 +985,22 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
     }
 
     private func persistHLSHistory() {
-        let records = hlsItemsByID.values.map { item in
-            PersistedHLSTaskRecord(
-                id: item.id,
-                sourceURL: item.sourceURL,
-                resolvedFilename: item.resolvedFilename,
-                destinationURL: item.destinationURL,
-                state: item.isActive ? .paused : item.state,
-                totalBytes: item.totalBytes,
-                downloadedBytes: item.downloadedBytes,
-                isIncognito: incognitoFlagsByTaskID[item.id] ?? false,
-                errorMessage: item.errorMessage,
-                createdAt: item.createdAt
-            )
-        }
+        let records = hlsItemsByID.values
+            .filter { incognitoFlagsByTaskID[$0.id] != true }
+            .map { item in
+                PersistedHLSTaskRecord(
+                    id: item.id,
+                    sourceURL: item.sourceURL,
+                    resolvedFilename: item.resolvedFilename,
+                    destinationURL: item.destinationURL,
+                    state: item.isActive ? .paused : item.state,
+                    totalBytes: item.totalBytes,
+                    downloadedBytes: item.downloadedBytes,
+                    isIncognito: false,
+                    errorMessage: item.errorMessage,
+                    createdAt: item.createdAt
+                )
+            }
         if let data = try? JSONEncoder().encode(records) {
             UserDefaults.standard.set(data, forKey: Self.hlsHistoryKey)
         }
@@ -930,6 +1032,11 @@ public final class ParallelDownloadStore: ParallelDownloadCoordinating {
             )
             if rec.state == .completed {
                 registeredCompletedIDs.insert(rec.id)
+            } else if let dst = rec.destinationURL {
+                hlsRetryInputs[rec.id] = (rec.sourceURL, rec.resolvedFilename, nil, dst)
+            } else if let vaultRoot = try? vaultService.vaultRootURL(isPrivate: false) {
+                let fallbackDest = vaultRoot.appendingPathComponent(rec.resolvedFilename)
+                hlsRetryInputs[rec.id] = (rec.sourceURL, rec.resolvedFilename, nil, fallbackDest)
             }
         }
         rebuildPublishedItemsArray()
