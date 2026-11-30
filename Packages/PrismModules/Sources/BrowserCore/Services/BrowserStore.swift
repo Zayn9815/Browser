@@ -232,8 +232,8 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
     public let devToolsStore: DevToolsSessionStore
 
     public weak var downloadCoordinator: (any ParallelDownloadCoordinating)?
-    public var onDownloadEnqueuedToast: ((String) -> Void)?
-    public var onOpenYTDLPPicker: ((URL, BrowserSessionContext?) -> Void)?
+    public var onDownloadEnqueuedToast: (@MainActor (String) -> Void)?
+    public var onOpenYTDLPPicker: (@MainActor (URL, BrowserSessionContext?) -> Void)?
 
     private var modelContext: ModelContext?
     private let archiveExporter: WebArchiveExporter
@@ -1026,7 +1026,7 @@ public final class BrowserStore: WebViewNavigationEventDelegate, ExtensionTabHos
             let rawResult: Any? = try await webView.evaluateJavaScript(
                 "typeof window.__prismExtractReaderArticle === 'function' ? window.__prismExtractReaderArticle() : JSON.stringify({ error: 'Reader script unavailable.' })",
                 in: nil,
-                in: .defaultClient
+                contentWorld: .defaultClient
             )
             guard let jsonString = rawResult as? String,
                   let data = jsonString.data(using: .utf8),

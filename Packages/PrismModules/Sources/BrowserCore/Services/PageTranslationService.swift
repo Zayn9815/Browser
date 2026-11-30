@@ -103,7 +103,7 @@ public final class PageTranslationService {
         let rawJSON: Any? = try await webView.evaluateJavaScript(
             "typeof window.__prismCollectTranslatableSegments === 'function' ? window.__prismCollectTranslatableSegments(240) : '[]'",
             in: nil,
-            in: .defaultClient
+            contentWorld: .defaultClient
         )
         guard let jsonString = rawJSON as? String,
               let data = jsonString.data(using: .utf8),
@@ -144,7 +144,7 @@ public final class PageTranslationService {
         _ = try await webView.evaluateJavaScript(
             "if (typeof window.__prismApplyTranslatedSegments === 'function') { window.__prismApplyTranslatedSegments((\(jsArrayLiteral))[0]); }",
             in: nil,
-            in: .defaultClient
+            contentWorld: .defaultClient
         )
         isTranslating = false
         isShowingTranslated = true
