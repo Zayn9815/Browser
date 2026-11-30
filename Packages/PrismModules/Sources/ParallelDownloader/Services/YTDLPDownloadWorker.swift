@@ -49,6 +49,23 @@ public struct YTDLPParsedProgressLine: Sendable, Equatable {
     public let speedBytesPerSecond: UInt64
 }
 
+private final class DirectYTDLPCancelState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func markCancelled() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+}
+
 /// Executes `yt-dlp` downloads using a two-tier strategy:
 /// 1. **Fast Path (`yt-dlp + Parallel`)**: Multi-connection parallel byte-range download of resolved direct streams
 ///    + local in-process `FFmpegDualStreamMuxer` (`-c copy`, `+faststart`).
@@ -199,6 +216,19 @@ public actor YTDLPDownloadWorker {
 
     // MARK: - Stage 1: Parallel Multi-Range Fast Path + Local FFmpegKit Mux
 
+    private static func mergedHeaders(
+        formatHeaders: [String: String],
+        sessionContext: BrowserSessionContext?,
+        for targetURL: URL
+    ) -> [String: String] {
+        var headers = formatHeaders
+        let adapter = BrowserSessionHeaderAdapter()
+        for (k, v) in adapter.makeHTTPHeadersDictionary(from: sessionContext, for: targetURL) where headers[k] == nil {
+            headers[k] = v
+        }
+        return headers
+    }
+
     private static func executeParallelFastPath(
         taskID: UUID,
         format: YTDLPFormatOption,
@@ -215,13 +245,6 @@ public actor YTDLPDownloadWorker {
             .appendingPathComponent(taskID.uuidString, isDirectory: true)
         try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stageDir) }
-
-        var headers = format.httpHeaders
-        if let sessionContext, let targetURL = format.videoURL ?? format.audioURL ?? sessionContext.pageReferer {
-            for (k, v) in sessionContext.httpHeaderDictionary(for: targetURL) where headers[k] == nil {
-                headers[k] = v
-            }
-        }
 
         let config = URLSessionConfiguration.ephemeral
         config.httpMaximumConnectionsPerHost = max(connectionLimit, 8)
@@ -247,16 +270,24 @@ public actor YTDLPDownloadWorker {
             guard let audioURL = format.audioURL ?? format.videoURL else {
                 throw YTDLPExtractorError.noPlayableFormats
             }
+            let audioHeaders = mergedHeaders(
+                formatHeaders: format.httpHeaders,
+                sessionContext: sessionContext,
+                for: audioURL
+            )
+            let audioSize = try await probeContentLength(url: audioURL, headers: audioHeaders, session: session)
             let audioFile = stageDir.appendingPathComponent("audio.\(format.containerExt)")
             try await downloadURLParallel(
                 url: audioURL,
                 to: audioFile,
-                headers: headers,
+                headers: audioHeaders,
+                knownTotalLength: audioSize,
+                alreadyProbed: true,
                 connections: connectionLimit,
                 session: session,
                 taskID: taskID,
                 byteOffsetForDisplay: 0,
-                combinedTotalHint: format.estimatedBytes,
+                combinedTotalHint: audioSize ?? format.estimatedBytes,
                 isCancelled: isCancelled,
                 yield: yield
             )
@@ -268,12 +299,25 @@ public actor YTDLPDownloadWorker {
             throw YTDLPExtractorError.noPlayableFormats
         }
 
+        let videoHeaders = mergedHeaders(
+            formatHeaders: format.httpHeaders,
+            sessionContext: sessionContext,
+            for: videoURL
+        )
         let videoStage = stageDir.appendingPathComponent("video.part")
-        let videoSize = try await probeContentLength(url: videoURL, headers: headers, session: session)
+        let videoSize = try await probeContentLength(url: videoURL, headers: videoHeaders, session: session)
+
+        let audioHeaders: [String: String]
         let audioSize: UInt64?
         if let audioURL = format.audioURL {
-            audioSize = try await probeContentLength(url: audioURL, headers: headers, session: session)
+            audioHeaders = mergedHeaders(
+                formatHeaders: format.httpHeaders,
+                sessionContext: sessionContext,
+                for: audioURL
+            )
+            audioSize = try await probeContentLength(url: audioURL, headers: audioHeaders, session: session)
         } else {
+            audioHeaders = [:]
             audioSize = nil
         }
 
@@ -287,7 +331,9 @@ public actor YTDLPDownloadWorker {
         try await downloadURLParallel(
             url: videoURL,
             to: videoStage,
-            headers: headers,
+            headers: videoHeaders,
+            knownTotalLength: videoSize,
+            alreadyProbed: true,
             connections: connectionLimit,
             session: session,
             taskID: taskID,
@@ -303,7 +349,9 @@ public actor YTDLPDownloadWorker {
             try await downloadURLParallel(
                 url: audioURL,
                 to: audioStage,
-                headers: headers,
+                headers: audioHeaders,
+                knownTotalLength: audioSize,
+                alreadyProbed: true,
                 connections: max(2, connectionLimit / 2),
                 session: session,
                 taskID: taskID,
@@ -343,29 +391,66 @@ public actor YTDLPDownloadWorker {
         headers: [String: String],
         session: URLSession
     ) async throws -> UInt64? {
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        // 1. Try HEAD first (zero response body, zero OOM risk)
+        var headReq = URLRequest(url: url)
+        headReq.httpMethod = "HEAD"
+        for (k, v) in headers { headReq.setValue(v, forHTTPHeaderField: k) }
 
-        let (_, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { return nil }
+        if let headResp = try? await performHeaderOnlyRequest(headReq, session: session),
+           (200..<300).contains(headResp.statusCode) {
+            let acceptRanges = headResp.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased()
+            if acceptRanges == "none" {
+                return nil
+            }
+            if acceptRanges == "bytes",
+               let cl = headResp.value(forHTTPHeaderField: "Content-Length"),
+               let parsed = UInt64(cl),
+               parsed > 1 {
+                return parsed
+            }
+        }
+
+        // 2. Fallback to GET Range: bytes=0-0, cancelling immediately in didReceive response so a 200 OK body is never buffered
+        var rangeReq = URLRequest(url: url)
+        rangeReq.httpMethod = "GET"
+        rangeReq.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        for (k, v) in headers { rangeReq.setValue(v, forHTTPHeaderField: k) }
+
+        guard let http = try await performHeaderOnlyRequest(rangeReq, session: session) else {
+            return nil
+        }
         if http.statusCode == 206,
            let cr = http.value(forHTTPHeaderField: "Content-Range"),
            let slash = cr.lastIndex(of: "/"),
            let total = UInt64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)) {
             return total
         }
-        if let cl = http.value(forHTTPHeaderField: "Content-Length"), let parsed = UInt64(cl), parsed > 1 {
-            return parsed
-        }
+        // If server returned 200 OK to Range: bytes=0-0, it does not support byte ranges
         return nil
+    }
+
+    private static func performHeaderOnlyRequest(
+        _ request: URLRequest,
+        session: URLSession
+    ) async throws -> HTTPURLResponse? {
+        let task = session.dataTask(with: request)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let delegate = HeaderOnlyProbeDelegate(continuation: continuation)
+                task.delegate = delegate
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     private static func downloadURLParallel(
         url: URL,
         to destinationURL: URL,
         headers: [String: String],
+        knownTotalLength: UInt64? = nil,
+        alreadyProbed: Bool = false,
         connections: Int,
         session: URLSession,
         taskID: UUID,
@@ -374,7 +459,12 @@ public actor YTDLPDownloadWorker {
         isCancelled: @escaping @Sendable () async -> Bool,
         yield: @escaping @Sendable (YTDLPProgressEvent) -> Void
     ) async throws {
-        let totalLength = try await probeContentLength(url: url, headers: headers, session: session)
+        let totalLength: UInt64?
+        if alreadyProbed {
+            totalLength = knownTotalLength
+        } else {
+            totalLength = try await probeContentLength(url: url, headers: headers, session: session)
+        }
         let workerCount = (totalLength != nil && (totalLength ?? 0) >= 2 * 1024 * 1024) ? max(1, min(16, connections)) : 1
 
         if workerCount == 1 || totalLength == nil {
@@ -382,6 +472,7 @@ public actor YTDLPDownloadWorker {
             for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
             let (tempURL, resp) = try await session.download(for: req)
             if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                try? FileManager.default.removeItem(at: tempURL)
                 throw NSError(domain: "PrismYTDLP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
             }
             if FileManager.default.fileExists(atPath: destinationURL.path) {
@@ -416,36 +507,24 @@ public actor YTDLPDownloadWorker {
                     for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
 
                     let partFile = partDir.appendingPathComponent("part_\(idx).bin")
-                    let (bytesStream, resp) = try await session.bytes(for: req)
-                    if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                        throw NSError(domain: "PrismYTDLP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode) on range \(idx)"])
-                    }
-                    FileManager.default.createFile(atPath: partFile.path, contents: nil)
-                    let handle = try FileHandle(forWritingTo: partFile)
-                    defer { try? handle.close() }
-
-                    var buffer = Data()
-                    buffer.reserveCapacity(128 * 1024)
-
-                    for try await byte in bytesStream {
-                        buffer.append(byte)
-                        if buffer.count >= 64 * 1024 {
-                            if await isCancelled() || Task.isCancelled { throw CancellationError() }
-                            try handle.write(contentsOf: buffer)
-                            let added = UInt64(buffer.count)
-                            buffer.removeAll(keepingCapacity: true)
-                            if let ev = tracker.record(chunkIndex: idx, addedBytes: added, taskID: taskID) {
-                                yield(ev)
-                            }
+                    let dataTask = session.dataTask(with: req)
+                    try await withTaskCancellationHandler {
+                        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                            let delegate = ChunkedRangeDownloadDelegate(
+                                partFileURL: partFile,
+                                chunkIndex: idx,
+                                taskID: taskID,
+                                tracker: tracker,
+                                yield: yield,
+                                continuation: continuation
+                            )
+                            dataTask.delegate = delegate
+                            dataTask.resume()
                         }
+                    } onCancel: {
+                        dataTask.cancel()
                     }
-                    if !buffer.isEmpty {
-                        try handle.write(contentsOf: buffer)
-                        let added = UInt64(buffer.count)
-                        if let ev = tracker.record(chunkIndex: idx, addedBytes: added, taskID: taskID, force: true) {
-                            yield(ev)
-                        }
-                    }
+                    if await isCancelled() || Task.isCancelled { throw CancellationError() }
                 }
             }
             try await group.waitForAll()
@@ -501,7 +580,6 @@ public actor YTDLPDownloadWorker {
             "--progress",
             "--no-playlist",
             "--no-warnings",
-            "--no-check-certificates",
             "-f", singleFileSelector,
             "-o", outTemplate,
         ]
@@ -516,33 +594,45 @@ public actor YTDLPDownloadWorker {
         }
         args.append(sourceURL.absoluteString)
 
-        let output = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<YTDLP.Output, Error>) in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    let result = try YTDLP.shared.run(args, id: taskID.uuidString) { line, _ in
-                        if let parsed = Self.parseProgressLine(line) {
-                            let total = parsed.totalBytes ?? format.estimatedBytes
-                            let downloaded = total.map { UInt64((Double($0) * parsed.fraction).rounded()) } ?? 0
-                            yield(YTDLPProgressEvent(
-                                taskID: taskID,
-                                state: .downloading,
-                                backend: .ytdlpDirect,
-                                downloadedBytes: downloaded,
-                                totalBytes: total,
-                                isTotalBytesEstimated: parsed.totalBytes == nil,
-                                speedBytesPerSecond: parsed.speedBytesPerSecond,
-                                progressFraction: parsed.fraction
-                            ))
-                        }
+        let runID = taskID.uuidString
+        let cancelState = DirectYTDLPCancelState()
+
+        let output = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<YTDLP.Output, Error>) in
+                YTDLPExtractorService.pythonExecutionQueue.async {
+                    if cancelState.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
                     }
-                    continuation.resume(returning: result)
-                } catch {
-                    continuation.resume(throwing: error)
+                    do {
+                        let result = try YTDLP.shared.run(args, id: runID) { line, _ in
+                            if let parsed = Self.parseProgressLine(line) {
+                                let total = parsed.totalBytes ?? format.estimatedBytes
+                                let downloaded = total.map { UInt64((Double($0) * parsed.fraction).rounded()) } ?? 0
+                                yield(YTDLPProgressEvent(
+                                    taskID: taskID,
+                                    state: .downloading,
+                                    backend: .ytdlpDirect,
+                                    downloadedBytes: downloaded,
+                                    totalBytes: total,
+                                    isTotalBytesEstimated: parsed.totalBytes == nil,
+                                    speedBytesPerSecond: parsed.speedBytesPerSecond,
+                                    progressFraction: parsed.fraction
+                                ))
+                            }
+                        }
+                        continuation.resume(returning: result)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
                 }
             }
+        } onCancel: {
+            cancelState.markCancelled()
+            YTDLP.shared.cancel(id: runID)
         }
 
-        if output.code == 130 {
+        if cancelState.isCancelled || output.code == 130 {
             throw CancellationError()
         }
         guard output.code == 0 else {
@@ -618,6 +708,193 @@ public actor YTDLPDownloadWorker {
             i += 1
         }
         return candidate
+    }
+}
+
+private final class HeaderOnlyProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<HTTPURLResponse?, Error>?
+
+    init(continuation: CheckedContinuation<HTTPURLResponse?, Error>) {
+        self.continuation = continuation
+    }
+
+    private func finish(with result: Result<HTTPURLResponse?, Error>) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(with: result)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let http = response as? HTTPURLResponse
+        completionHandler(.cancel)
+        finish(with: .success(http))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
+                finish(with: .success(nil))
+            } else {
+                finish(with: .failure(error))
+            }
+        } else {
+            finish(with: .success(nil))
+        }
+    }
+}
+
+private final class ChunkedRangeDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let flushThresholdBytes = 32 * 1024
+
+    private let lock = NSLock()
+    private let partFileURL: URL
+    private let chunkIndex: Int
+    private let taskID: UUID
+    private let tracker: ChunkProgressBox
+    private let yield: @Sendable (YTDLPProgressEvent) -> Void
+
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var fileHandle: FileHandle?
+    private var writeBuffer: Data
+
+    init(
+        partFileURL: URL,
+        chunkIndex: Int,
+        taskID: UUID,
+        tracker: ChunkProgressBox,
+        yield: @escaping @Sendable (YTDLPProgressEvent) -> Void,
+        continuation: CheckedContinuation<Void, Error>
+    ) {
+        self.partFileURL = partFileURL
+        self.chunkIndex = chunkIndex
+        self.taskID = taskID
+        self.tracker = tracker
+        self.yield = yield
+        self.continuation = continuation
+        var buf = Data()
+        buf.reserveCapacity(64 * 1024)
+        self.writeBuffer = buf
+    }
+
+    private func finish(with result: Result<Void, Error>) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        let handle = fileHandle
+        fileHandle = nil
+        writeBuffer.removeAll(keepingCapacity: false)
+        lock.unlock()
+
+        try? handle?.close()
+        cont?.resume(with: result)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 206 else {
+            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+            completionHandler(.cancel)
+            finish(with: .failure(NSError(
+                domain: "PrismYTDLP",
+                code: statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "Expected HTTP 206 Partial Content on range \(chunkIndex), got HTTP \(statusCode)"]
+            )))
+            return
+        }
+
+        do {
+            FileManager.default.createFile(atPath: partFileURL.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: partFileURL)
+            lock.lock()
+            fileHandle = handle
+            lock.unlock()
+            completionHandler(.allow)
+        } catch {
+            completionHandler(.cancel)
+            finish(with: .failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !data.isEmpty else { return }
+
+        var flushedBytes: UInt64 = 0
+        var writeError: Error?
+
+        lock.lock()
+        if let handle = fileHandle {
+            writeBuffer.append(data)
+            if writeBuffer.count >= Self.flushThresholdBytes {
+                do {
+                    try handle.write(contentsOf: writeBuffer)
+                    flushedBytes = UInt64(writeBuffer.count)
+                    writeBuffer.removeAll(keepingCapacity: true)
+                } catch {
+                    writeError = error
+                }
+            }
+        }
+        lock.unlock()
+
+        if let writeError {
+            dataTask.cancel()
+            finish(with: .failure(writeError))
+            return
+        }
+
+        if flushedBytes > 0, let ev = tracker.record(chunkIndex: chunkIndex, addedBytes: flushedBytes, taskID: taskID) {
+            yield(ev)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
+                finish(with: .failure(CancellationError()))
+            } else {
+                finish(with: .failure(error))
+            }
+            return
+        }
+
+        var remainingBytes: UInt64 = 0
+        var writeError: Error?
+
+        lock.lock()
+        if let handle = fileHandle, !writeBuffer.isEmpty {
+            do {
+                try handle.write(contentsOf: writeBuffer)
+                remainingBytes = UInt64(writeBuffer.count)
+                writeBuffer.removeAll(keepingCapacity: false)
+            } catch {
+                writeError = error
+            }
+        }
+        lock.unlock()
+
+        if let writeError {
+            finish(with: .failure(writeError))
+            return
+        }
+
+        if remainingBytes > 0, let ev = tracker.record(chunkIndex: chunkIndex, addedBytes: remainingBytes, taskID: taskID, force: true) {
+            yield(ev)
+        }
+        finish(with: .success(()))
     }
 }
 
