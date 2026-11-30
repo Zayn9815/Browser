@@ -43,6 +43,12 @@ public struct BrowserSettingsSnapshot: Codable, Sendable, Equatable {
     public var autoCloseIncognitoOnBackground: Bool = false
     public var privacyCurtainEnabled: Bool = true
 
+    // Developer & Extensions
+    public var developerModeEnabled: Bool = false
+    public var webInspectorEnabled: Bool = false
+    public var devToolsPreserveLogsOnNavigate: Bool = false
+    public var autoWatchUnpackedExtensions: Bool = true
+
     public enum CodingKeys: String, CodingKey {
         case blockAdsEasyList
         case blockTrackersEasyPrivacy
@@ -64,6 +70,10 @@ public struct BrowserSettingsSnapshot: Codable, Sendable, Equatable {
         case restoreTabsOnStartup
         case autoCloseIncognitoOnBackground
         case privacyCurtainEnabled
+        case developerModeEnabled
+        case webInspectorEnabled
+        case devToolsPreserveLogsOnNavigate
+        case autoWatchUnpackedExtensions
     }
 
     public init() {}
@@ -97,6 +107,11 @@ public struct BrowserSettingsSnapshot: Codable, Sendable, Equatable {
         self.restoreTabsOnStartup = try container.decodeIfPresent(Bool.self, forKey: .restoreTabsOnStartup) ?? defaults.restoreTabsOnStartup
         self.autoCloseIncognitoOnBackground = try container.decodeIfPresent(Bool.self, forKey: .autoCloseIncognitoOnBackground) ?? defaults.autoCloseIncognitoOnBackground
         self.privacyCurtainEnabled = try container.decodeIfPresent(Bool.self, forKey: .privacyCurtainEnabled) ?? defaults.privacyCurtainEnabled
+
+        self.developerModeEnabled = try container.decodeIfPresent(Bool.self, forKey: .developerModeEnabled) ?? defaults.developerModeEnabled
+        self.webInspectorEnabled = try container.decodeIfPresent(Bool.self, forKey: .webInspectorEnabled) ?? defaults.webInspectorEnabled
+        self.devToolsPreserveLogsOnNavigate = try container.decodeIfPresent(Bool.self, forKey: .devToolsPreserveLogsOnNavigate) ?? defaults.devToolsPreserveLogsOnNavigate
+        self.autoWatchUnpackedExtensions = try container.decodeIfPresent(Bool.self, forKey: .autoWatchUnpackedExtensions) ?? defaults.autoWatchUnpackedExtensions
     }
 
     public var enabledAdBlockSourceLists: Set<String> {
