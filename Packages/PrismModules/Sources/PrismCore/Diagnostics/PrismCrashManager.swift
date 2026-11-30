@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import KSCrashFilters
 import KSCrashRecording
@@ -46,15 +47,20 @@ public final class PrismCrashManager {
         guard !isInstalled else { return }
 
         let config = KSCrashConfiguration()
+        let debuggerAttached = Self.isDebuggerAttached()
+        let liveContainer = Self.isRunningInLiveContainer()
+
         config.monitors = [
-            .machException,
             .signal,
             .cppException,
             .nsException,
-            .watchdog,
             .termination,
             .userReported,
         ]
+        if !debuggerAttached && !liveContainer {
+            config.monitors.insert(.machException)
+            config.monitors.insert(.watchdog)
+        }
         config.enableCompactBinaryImages = true
         config.reportStoreConfiguration.maxReportCount = 20
         config.reportStoreConfiguration.reportCleanupPolicy = .never
@@ -85,7 +91,6 @@ public final class PrismCrashManager {
         var summaries: [PrismCrashReportSummary] = []
         summaries.reserveCapacity(ids.count)
 
-        let isoFormatter = ISO8601DateFormatter()
         for reportID in ids {
             guard let report = store.report(for: reportID) else { continue }
             let dict = report.value
@@ -94,7 +99,8 @@ public final class PrismCrashManager {
             let errorDict = crashDict?["error"] as? [String: Any]
 
             let date: Date = {
-                if let ts = reportMeta?["timestamp"] as? String, let parsed = isoFormatter.date(from: ts) {
+                if let ts = reportMeta?["timestamp"] as? String,
+                   let parsed = Self.parseISO8601Timestamp(ts) {
                     return parsed
                 }
                 if let epoch = reportMeta?["timestamp"] as? Double {
@@ -197,5 +203,41 @@ public final class PrismCrashManager {
 
     public static var diagnosticsVersionSummary: String {
         "KSCrash 2.6 (Offline Local Store)"
+    }
+
+    // MARK: - Timestamp & Runtime Environment Helpers
+
+    internal nonisolated static func parseISO8601Timestamp(_ raw: String) -> Date? {
+        let fractionalFormatter = ISO8601DateFormatter()
+        fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = fractionalFormatter.date(from: raw) {
+            return parsed
+        }
+        let standardFormatter = ISO8601DateFormatter()
+        standardFormatter.formatOptions = [.withInternetDateTime]
+        return standardFormatter.date(from: raw)
+    }
+
+    internal nonisolated static func isDebuggerAttached() -> Bool {
+        var info = kinfo_proc()
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        var size = MemoryLayout<kinfo_proc>.stride
+        let result = sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0)
+        guard result == 0 else { return false }
+        return (info.kp_proc.p_flag & P_TRACED) != 0
+    }
+
+    internal nonisolated static func isRunningInLiveContainer() -> Bool {
+        let env = ProcessInfo.processInfo.environment
+        if env["LC_HOME_PATH"] != nil || env["LIVECONTAINER"] != nil || env["LC_APP_URL_SCHEME"] != nil {
+            return true
+        }
+        if Bundle.main.bundlePath.localizedCaseInsensitiveContains("LiveContainer") {
+            return true
+        }
+        if NSClassFromString("LCSharedUtils") != nil {
+            return true
+        }
+        return false
     }
 }

@@ -75,13 +75,76 @@ public struct PrismLogEntry: Identifiable, Codable, Sendable, Equatable {
 }
 
 /// Thread-safe persistent rolling logger mirroring structured events to OSLog and `ApplicationSupport/Diagnostics/prism_logs.jsonl`.
-/// Strictly capped at 2 MB / 3,000 entries, zero main-thread blocking, zero idle timers, and automatic privacy redaction.
+/// Strictly capped at 2 MB / 3,000 entries, zero main-thread blocking, FIFO disk serialization, and automatic privacy redaction.
 public actor PrismLogCenter {
     public static let shared = PrismLogCenter()
 
     private static let maxFileBytes = 2 * 1024 * 1024
     private static let maxStoredEntries = 3_000
     private static let subsystem = "com.prismdm.ios"
+
+    private struct PendingRecord: Sendable {
+        let severity: PrismLogSeverity
+        let category: PrismLogCategory
+        let message: String
+        let file: String
+        let line: Int
+    }
+
+    private struct RedactionRule: @unchecked Sendable {
+        let regex: NSRegularExpression
+        let replacement: String
+
+        init?(_ pattern: String, replacement: String) {
+            guard let compiled = try? NSRegularExpression(pattern: pattern, options: []) else {
+                return nil
+            }
+            self.regex = compiled
+            self.replacement = replacement
+        }
+    }
+
+    private static let privateURLRule: RedactionRule? = RedactionRule(
+        #"https?://[^\s"'<>]+"#,
+        replacement: "<redacted-private-url>"
+    )
+
+    private static let redactionRules: [RedactionRule] = [
+        // Query string tokens & secrets
+        RedactionRule(
+            #"(?i)([?&](?:token|access_token|refresh_token|id_token|auth|api_key|apikey|key|secret|sig|signature|session|session_id|sid|password|passwd|pwd|jwt)=)[^&#\s"'<>]+"#,
+            replacement: "$1<redacted>"
+        ),
+        // HTTP headers & key-value credentials
+        RedactionRule(#"(?i)(set-cookie\s*[:=]\s*)[^\r\n]+"#, replacement: "$1<redacted>"),
+        RedactionRule(#"(?i)(cookie\s*[:=]\s*)[^\r\n]+"#, replacement: "$1<redacted>"),
+        RedactionRule(#"(?i)(authorization\s*[:=]\s*)[^\r\n]+"#, replacement: "$1<redacted>"),
+        RedactionRule(#"(?i)(x-api-key\s*[:=]\s*)[^\r\n]+"#, replacement: "$1<redacted>"),
+        RedactionRule(#"(?i)(bearer\s+)[A-Za-z0-9\-._~+/]+=*"#, replacement: "$1<redacted>"),
+        RedactionRule(
+            #"(?i)((?:password|passwd|pwd|token|access_token|refresh_token|api_key|apikey|secret)\s*[:=]\s*)[^\s,&"'\r\n]+"#,
+            replacement: "$1<redacted>"
+        ),
+        RedactionRule(#"(?i)(pin\s*[:=]\s*)\d{4,}"#, replacement: "$1<redacted>"),
+        // PrivateVault paths including spaces and percent-encoded separators/characters
+        RedactionRule(#"(?i)PrivateVault(?:/|%2F)[^\r\n"'<>]+"#, replacement: "PrivateVault/<redacted>"),
+    ].compactMap { $0 }
+
+    private static let recordPipeline: AsyncStream<PendingRecord>.Continuation = {
+        let (stream, continuation) = AsyncStream.makeStream(of: PendingRecord.self)
+        Task.detached(priority: .utility) {
+            for await item in stream {
+                await PrismLogCenter.shared.append(
+                    severity: item.severity,
+                    category: item.category,
+                    message: item.message,
+                    file: item.file,
+                    line: item.line
+                )
+            }
+        }
+        return continuation
+    }()
 
     private var entries: [PrismLogEntry] = []
     private var hasLoadedDisk = false
@@ -107,6 +170,7 @@ public actor PrismLogCenter {
     }
 
     /// Fire-and-forget convenience entry point safe to call from any actor or thread.
+    /// Enqueues writes onto a single FIFO AsyncStream so disk entries preserve strict ordering.
     public nonisolated static func record(
         _ severity: PrismLogSeverity,
         category: PrismLogCategory,
@@ -118,17 +182,21 @@ public actor PrismLogCenter {
         let sanitized = redact(message, isPrivateContext: isPrivateContext)
         let shortFile = (file as NSString).lastPathComponent
         let logger = Logger(subsystem: subsystem, category: category.rawValue)
+        #if DEBUG
         logger.log(level: severity.osLogType, "\(shortFile, privacy: .public):\(line, privacy: .public) \(sanitized, privacy: .public)")
+        #else
+        logger.log(level: severity.osLogType, "\(shortFile, privacy: .public):\(line, privacy: .public) \(sanitized, privacy: .private)")
+        #endif
 
-        Task.detached(priority: .utility) {
-            await PrismLogCenter.shared.append(
+        recordPipeline.yield(
+            PendingRecord(
                 severity: severity,
                 category: category,
                 message: sanitized,
                 file: shortFile,
                 line: line
             )
-        }
+        )
     }
 
     public func append(
@@ -191,25 +259,23 @@ public actor PrismLogCenter {
     /// Strict privacy redaction before any log leaves memory or hits disk.
     public nonisolated static func redact(_ raw: String, isPrivateContext: Bool = false) -> String {
         var text = raw
-        if isPrivateContext {
-            text = text.replacingOccurrences(
-                of: #"https?://[^\s"'<>]+"#,
-                with: "<redacted-private-url>",
-                options: .regularExpression
-            )
+        if isPrivateContext, let privateURLRule {
+            text = apply(privateURLRule, to: text)
         }
-        // Redact Cookie, Authorization, Bearer tokens, and PINs
-        let patterns: [(String, String)] = [
-            (#"(?i)(cookie\s*[:=]\s*)[^\r\n]+"#, "$1<redacted>"),
-            (#"(?i)(authorization\s*[:=]\s*)[^\r\n]+"#, "$1<redacted>"),
-            (#"(?i)(bearer\s+)[A-Za-z0-9\-._~+/]+=*"#, "$1<redacted>"),
-            (#"(?i)(pin\s*[:=]\s*)\d{4,}"#, "$1<redacted>"),
-            (#"PrivateVault/[^\s"'<>]+"#, "PrivateVault/<redacted>"),
-        ]
-        for (pattern, replacement) in patterns {
-            text = text.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
+        for rule in redactionRules {
+            text = apply(rule, to: text)
         }
         return text
+    }
+
+    private nonisolated static func apply(_ rule: RedactionRule, to input: String) -> String {
+        let range = NSRange(input.startIndex..<input.endIndex, in: input)
+        return rule.regex.stringByReplacingMatches(
+            in: input,
+            options: [],
+            range: range,
+            withTemplate: rule.replacement
+        )
     }
 
     public nonisolated static func buildEnvironmentHeader(
