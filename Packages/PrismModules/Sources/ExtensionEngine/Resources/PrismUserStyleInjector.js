@@ -4,6 +4,31 @@
         return;
     }
 
+    function appendStyleSafely(styleEl) {
+        const target = document.head || document.documentElement;
+        if (target) {
+            target.appendChild(styleEl);
+            return;
+        }
+        const attachNow = function () {
+            const root = document.head || document.documentElement;
+            if (root && !styleEl.parentNode) {
+                root.appendChild(styleEl);
+                return true;
+            }
+            return false;
+        };
+        if (typeof MutationObserver === "function") {
+            const observer = new MutationObserver(function () {
+                if (attachNow()) {
+                    observer.disconnect();
+                }
+            });
+            observer.observe(document, { childList: true, subtree: true });
+        }
+        document.addEventListener("DOMContentLoaded", attachNow, { once: true });
+    }
+
     window.__prismInjectUserStyle = function (styleId, cssText) {
         const id = String(styleId || "");
         const css = String(cssText || "");
@@ -15,10 +40,7 @@
         if (!styleEl) {
             styleEl = document.createElement("style");
             styleEl.setAttribute("data-prism-userstyle", id);
-            const target = document.head || document.documentElement;
-            if (target) {
-                target.appendChild(styleEl);
-            }
+            appendStyleSafely(styleEl);
         }
         styleEl.textContent = css;
         return styleEl;

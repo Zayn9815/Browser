@@ -134,9 +134,10 @@ public actor ExtensionPackageInstaller {
             grantedPermissions: manifest.allRequestedPermissions,
             dnrRuleCount: 0,
             hasBackgroundPage: manifest.background?.hasBackgroundTarget ?? false,
-            popupPath: manifest.effectiveAction?.defaultPopup,
-            optionsPath: manifest.effectiveOptionsPath,
-            iconPath: manifest.effectiveAction?.defaultIcon?.preferredPath ?? manifest.preferredIconPath
+            popupPath: Self.normalizeOptionalRelativePath(manifest.effectiveAction?.defaultPopup),
+            optionsPath: Self.normalizeOptionalRelativePath(manifest.effectiveOptionsPath),
+            iconPath: Self.normalizeOptionalRelativePath(manifest.effectiveAction?.defaultIcon?.preferredPath ?? manifest.preferredIconPath),
+            hostAccessMode: .onAllSites
         )
 
         try await registryStore.upsert(record)
@@ -218,10 +219,8 @@ public actor ExtensionPackageInstaller {
 
         let components = rawPath.split(separator: "/", omittingEmptySubsequences: false)
         for component in components {
-            if component == ".." || component == "." {
-                if component == ".." {
-                    throw ExtensionEngineError.unsafeArchivePath(rawPath)
-                }
+            if component == ".." {
+                throw ExtensionEngineError.unsafeArchivePath(rawPath)
             }
         }
 
@@ -260,6 +259,14 @@ public actor ExtensionPackageInstaller {
         let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
 
         while let itemURL = enumerator.nextObject() as? URL {
+            let name = itemURL.lastPathComponent
+            if name == "__MACOSX" {
+                enumerator.skipDescendants()
+                continue
+            }
+            if name == ".DS_Store" {
+                continue
+            }
             count += 1
             if count > Self.maxEntryCount {
                 try? fm.removeItem(at: finalDir)
@@ -301,9 +308,11 @@ public actor ExtensionPackageInstaller {
             manifest: manifest,
             grantedPermissions: manifest.allRequestedPermissions,
             hasBackgroundPage: manifest.background?.hasBackgroundTarget ?? false,
-            popupPath: manifest.effectiveAction?.defaultPopup,
-            optionsPath: manifest.effectiveOptionsPath,
-            iconPath: manifest.effectiveAction?.defaultIcon?.preferredPath ?? manifest.preferredIconPath
+            popupPath: Self.normalizeOptionalRelativePath(manifest.effectiveAction?.defaultPopup),
+            optionsPath: Self.normalizeOptionalRelativePath(manifest.effectiveOptionsPath),
+            iconPath: Self.normalizeOptionalRelativePath(manifest.effectiveAction?.defaultIcon?.preferredPath ?? manifest.preferredIconPath),
+            hostAccessMode: .onAllSites,
+            isUnpackedDev: true
         )
         try await registryStore.upsert(record)
         return record
@@ -369,7 +378,8 @@ public actor ExtensionPackageInstaller {
             isEnabled: true,
             rootDirectoryPath: finalDir.path,
             userScript: metadata,
-            grantedPermissions: metadata.grants
+            grantedPermissions: metadata.grants,
+            hostAccessMode: .onAllSites
         )
         try await registryStore.upsert(record)
         return record
@@ -398,7 +408,8 @@ public actor ExtensionPackageInstaller {
             description: metadata.description ?? "",
             isEnabled: true,
             rootDirectoryPath: finalDir.path,
-            userStyle: metadata
+            userStyle: metadata,
+            hostAccessMode: .onAllSites
         )
         try await registryStore.upsert(record)
         return record
@@ -415,6 +426,19 @@ public actor ExtensionPackageInstaller {
         if actualHex != expected {
             throw ExtensionEngineError.sriVerificationFailed(url: url)
         }
+    }
+
+    private static func normalizeOptionalRelativePath(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\", with: "/")
+        while cleaned.hasPrefix("./") {
+            cleaned = String(cleaned.dropFirst(2))
+        }
+        while cleaned.hasPrefix("/") {
+            cleaned = String(cleaned.dropFirst())
+        }
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     private static func resolveManifestRoot(in directory: URL) -> URL {
