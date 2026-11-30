@@ -5,6 +5,7 @@ import UIKit
 
 private final class BackgroundCompletionBox: @unchecked Sendable {
     private let handler: () -> Void
+    private var hasInvoked = false
 
     init(_ handler: @escaping () -> Void) {
         self.handler = handler
@@ -12,6 +13,8 @@ private final class BackgroundCompletionBox: @unchecked Sendable {
 
     @MainActor
     func invoke() {
+        guard !hasInvoked else { return }
+        hasInvoked = true
         handler()
     }
 }
@@ -58,5 +61,9 @@ public final class PrismAppDelegate: NSObject, UIApplicationDelegate {
                 box.invoke()
             }
         }
+    }
+
+    public func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        PrismLogCenter.record(.warning, category: .app, "Received iOS memory warning.")
     }
 }
