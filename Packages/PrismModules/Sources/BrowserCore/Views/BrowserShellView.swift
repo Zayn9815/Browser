@@ -20,6 +20,7 @@ public enum PrismShellTab: Hashable, Sendable {
 
 public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: View>: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(sort: \BookmarkRecord.createdAt, order: .reverse) private var bookmarks: [BookmarkRecord]
 
     @Bindable public var store: BrowserStore
@@ -73,6 +74,10 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
         return trimmed.isEmpty || trimmed.hasPrefix("about:blank")
     }
 
+    private var chromeAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.12) : .snappy(duration: 0.22)
+    }
+
     public var body: some View {
         let tokens = themeEngine.tokens
         browserViewport(tokens: tokens)
@@ -87,7 +92,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
             }
             .onChange(of: isActiveTabStartPage) { _, onStartPage in
                 if onStartPage && store.isChromeMinimized {
-                    withAnimation(.snappy(duration: 0.2)) {
+                    withAnimation(chromeAnimation) {
                         store.isChromeMinimized = false
                     }
                 }
@@ -364,12 +369,12 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                         Label("Switch to Normal Tabs", systemImage: "square.on.square")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(tokens.primaryText)
-                            .padding(.horizontal, 18)
-                            .frame(minHeight: 44)
+                            .padding(.horizontal, PrismChromeMetrics.spacingLG)
+                            .frame(minHeight: PrismChromeMetrics.minTapTarget)
                             .prismGlassPill(interactive: true)
                     }
                     .buttonStyle(.borderless)
-                    .padding(.bottom, 28)
+                    .padding(.bottom, PrismChromeMetrics.spacingXXL)
                 }
             } else if onStartPage {
                 StartPageView(
@@ -391,7 +396,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                             return
                         }
                         guard !store.isOmniboxExpanded, store.isChromeMinimized != scrollingDown else { return }
-                        withAnimation(.snappy(duration: 0.2)) {
+                        withAnimation(chromeAnimation) {
                             store.isChromeMinimized = scrollingDown
                         }
                     }
@@ -405,7 +410,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        withAnimation(.snappy(duration: 0.2)) {
+                        withAnimation(chromeAnimation) {
                             store.isOmniboxExpanded = false
                             store.omniboxText = onStartPage ? "" : store.activeTab.urlString
                         }
@@ -428,7 +433,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
 
     @ViewBuilder
     private func topChrome(tokens: PrismThemeTokens) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: PrismChromeMetrics.spacingSM) {
             if isTopBarMode {
                 if !store.isChromeMinimized || store.isOmniboxExpanded || isActiveTabStartPage {
                     FloatingOmniboxBar(
@@ -439,15 +444,15 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                     .transition(.move(edge: .top).combined(with: .opacity))
                 } else {
                     collapsedRevealPill(tokens: tokens)
-                        .padding(.top, 4)
+                        .padding(.top, PrismChromeMetrics.spacingXS)
                         .transition(.opacity)
                 }
             }
 
-            if store.translationService.isBannerVisible {
+            if store.translationService.isBannerVisible && !store.isOmniboxExpanded {
                 translationBanner(tokens: tokens)
-                    .padding(.horizontal, 14)
-                    .padding(.top, isTopBarMode ? 0 : 6)
+                    .padding(.horizontal, PrismChromeMetrics.spacingLG)
+                    .padding(.top, isTopBarMode ? 0 : PrismChromeMetrics.spacingSM)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
@@ -455,10 +460,10 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                 Text(toast)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(tokens.primaryText)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, PrismChromeMetrics.spacingLG)
+                    .padding(.vertical, PrismChromeMetrics.spacingSM)
                     .prismGlassPill()
-                    .padding(.top, isTopBarMode ? 0 : 6)
+                    .padding(.top, isTopBarMode ? 0 : PrismChromeMetrics.spacingSM)
                     .allowsHitTesting(false)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -467,23 +472,25 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
 
     @ViewBuilder
     private func bottomChrome(tokens: PrismThemeTokens) -> some View {
-        VStack(spacing: 8) {
-            // Detected media pill (Play / Download)
-            browserOverlayContent()
+        VStack(spacing: PrismChromeMetrics.spacingSM) {
+            // Defer floating media and transfer overlays while the keyboard & omnibox are expanded
+            // so nothing overlaps above the keyboard on compact iPhones.
+            if !store.isOmniboxExpanded {
+                browserOverlayContent()
 
-            // Floating transfer/audio mini-bar (ONLY when active)
-            if shouldShowTransferMiniBar {
-                TransferMiniBarView(
-                    downloadStore: downloadStore,
-                    audioCenter: audioCenter,
-                    onOpenDownloads: { store.presentSheet(.downloads) }
-                )
-                .padding(.horizontal, 14)
-                .padding(.bottom, isTopBarMode ? 10 : 2)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                if shouldShowTransferMiniBar {
+                    TransferMiniBarView(
+                        downloadStore: downloadStore,
+                        audioCenter: audioCenter,
+                        onOpenDownloads: { store.presentSheet(.downloads) }
+                    )
+                    .padding(.horizontal, PrismChromeMetrics.spacingLG)
+                    .padding(.bottom, isTopBarMode ? PrismChromeMetrics.spacingSM : 0)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
 
-            // Bottom Omnibox + 5-Button Navigation Dock comfortably above Home Indicator
+            // Bottom Omnibox + 4-Button Navigation Dock positioned cleanly above the Home Indicator
             if !isTopBarMode {
                 if !store.isChromeMinimized || store.isOmniboxExpanded || isActiveTabStartPage {
                     FloatingOmniboxBar(
@@ -494,12 +501,12 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
                     collapsedRevealPill(tokens: tokens)
-                        .padding(.bottom, 8)
+                        .padding(.bottom, PrismChromeMetrics.spacingSM)
                         .transition(.opacity)
                 }
             }
         }
-        .padding(.top, 4)
+        .padding(.top, PrismChromeMetrics.spacingXS)
     }
 
     private func tabHistorySheet(tokens: PrismThemeTokens) -> some View {
@@ -574,7 +581,7 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
 
     private func translationBanner(tokens: PrismThemeTokens) -> some View {
         let svc = store.translationService
-        return HStack(spacing: 6) {
+        return HStack(spacing: PrismChromeMetrics.spacingSM) {
             if svc.isTranslating {
                 ProgressView()
                     .controlSize(.small)
@@ -650,28 +657,31 @@ public struct BrowserShellView<DownloadsContent: View, BrowserOverlayContent: Vi
             .buttonStyle(.borderless)
             .accessibilityLabel("Dismiss Translation Banner")
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 4)
-        .frame(minHeight: 44)
+        .padding(.leading, PrismChromeMetrics.spacingLG)
+        .padding(.trailing, PrismChromeMetrics.spacingXS)
+        .frame(minHeight: PrismChromeMetrics.minTapTarget)
         .prismGlassPill()
     }
 
     private func collapsedRevealPill(tokens: PrismThemeTokens) -> some View {
         Button {
-            withAnimation(.snappy(duration: 0.2)) {
+            withAnimation(chromeAnimation) {
                 store.isChromeMinimized = false
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: PrismChromeMetrics.spacingSM) {
                 Image(systemName: store.activeTab.hasOnlySecureContent ? "lock.fill" : "globe")
-                    .font(.caption2)
+                    .font(PrismChromeMetrics.compactIconFont)
                 Text(store.activeTab.displayHost)
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
             }
             .foregroundStyle(tokens.primaryText)
-            .padding(.horizontal, 16)
-            .frame(minWidth: 44, minHeight: 44)
+            .padding(.horizontal, PrismChromeMetrics.spacingLG)
+            .frame(
+                minWidth: PrismChromeMetrics.minTapTarget,
+                minHeight: PrismChromeMetrics.minTapTarget
+            )
             .prismGlassPill(interactive: true)
             .contentShape(Capsule())
         }

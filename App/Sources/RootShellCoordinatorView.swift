@@ -399,7 +399,7 @@ private struct BrowserMediaOverlayHost: View {
                     }
                 }
             )
-            .padding(.bottom, 6)
+            .padding(.horizontal, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
