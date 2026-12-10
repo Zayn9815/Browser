@@ -9,6 +9,7 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
     case saharaSand
     case classicStock
     case frostLight
+    case obsidianProMax
 
     public var id: String { rawValue }
 
@@ -21,6 +22,7 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
         case .saharaSand: return "Sahara Sand"
         case .classicStock: return "Classic Stock"
         case .frostLight: return "Frost Light"
+        case .obsidianProMax: return "Obsidian Pro Max"
         }
     }
 
@@ -33,6 +35,7 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
         case .saharaSand: return "Espresso obsidian silk-wave · Molten Gold"
         case .classicStock: return "Charcoal silk-wave · Crisp Cobalt Blue"
         case .frostLight: return "Light-frost silk-wave · High-contrast Crimson"
+        case .obsidianProMax: return "OLED midnight silk-wave · Studio Violet & Emerald"
         }
     }
 
@@ -47,6 +50,7 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
         case .saharaSand: return Self.saharaSandTokens
         case .classicStock: return Self.classicStockTokens
         case .frostLight: return Self.frostLightTokens
+        case .obsidianProMax: return Self.obsidianProMaxTokens
         }
     }
 
@@ -300,6 +304,42 @@ public enum PrismThemeID: String, CaseIterable, Codable, Sendable, Identifiable 
         cardRimGlow: .prismHex(0xDC143C, alpha: 0.28),
         ribbonPrimary: .prismHex(0xF25C7A),
         ribbonSecondary: .prismHex(0xF9A8BC)
+    )
+
+    private static let obsidianProMaxTokens = PrismThemeTokens(
+        id: .obsidianProMax,
+        canvasTop: .prismHex(0x090D16),
+        canvasMid: .prismHex(0x0F172A),
+        canvasGlow: .prismHex(0x1E1B4B),
+        canvasEdge: .prismHex(0x04060B),
+        elevatedSurface: .prismHex(0x141A29),
+        cardSurface: .prismHex(0x192134, alpha: 0.78),
+        plainCellSurface: .prismHex(0x192134, alpha: 0.62),
+        glassTint: .prismHex(0x141A29),
+        glassAlpha: 0.68,
+        glassStroke: .prismHex(0xE2E8F0, alpha: 0.20),
+        glassSecondaryStroke: .prismHex(0x7C3AED, alpha: 0.30),
+        sheen: .prismHex(0xFFFFFF),
+        sheenAlpha: 0.05,
+        hairline: .prismHex(0xFFFFFF, alpha: 0.10),
+        primaryText: .prismHex(0xFFFFFF),
+        secondaryText: .prismHex(0x9BA8BE),
+        tertiaryText: .prismHex(0x8E9CB3),
+        accent: .prismHex(0x7C3AED),
+        secondaryAccent: .prismHex(0x22C55E),
+        textAccent: .prismHex(0xA78BFA),
+        accentText: .prismHex(0xFFFFFF),
+        activePill: .prismHex(0x6D28D9),
+        destructive: .prismHex(0xFF5A52),
+        success: .prismHex(0x30D158),
+        warning: .prismHex(0xFFB340),
+        incognitoAccent: .prismHex(0xC084FC),
+        preferredColorScheme: .dark,
+        swatchBackground: .prismHex(0x0F172A),
+        glowAccent: .prismHex(0x7C3AED),
+        cardRimGlow: .prismHex(0xA78BFA, alpha: 0.36),
+        ribbonPrimary: .prismHex(0x7C3AED),
+        ribbonSecondary: .prismHex(0x1D4ED8)
     )
 }
 

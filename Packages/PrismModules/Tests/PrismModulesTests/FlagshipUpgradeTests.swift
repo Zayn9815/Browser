@@ -95,13 +95,15 @@ struct FlagshipUpgradeTests {
         #expect(privateRedacted.contains("<redacted-private-url>"))
     }
 
-    @Test("PrismCore provides all 7 themes and 7 alternate PrismDM app icons")
+    @Test("PrismCore provides all 8 themes and 7 alternate PrismDM app icons")
     func themeAndIconCatalogIntegrity() {
-        #expect(PrismThemeID.allCases.count == 7)
+        #expect(PrismThemeID.allCases.count == 8)
         #expect(PrismAlternateAppIcon.allCases.count == 7)
         #expect(PrismThemeID.crimsonLiquidGlass.displayName == "Crimson Liquid Glass")
+        #expect(PrismThemeID.obsidianProMax.displayName == "Obsidian Pro Max")
         #expect(PrismThemeID.frostLight.tokens.preferredColorScheme == .light)
         #expect(PrismThemeID.crimsonLiquidGlass.tokens.preferredColorScheme == .dark)
+        #expect(PrismThemeID.obsidianProMax.tokens.preferredColorScheme == .dark)
         #expect(PrismAlternateAppIcon.crimsonDefault.alternateIconName == nil)
         #expect(PrismAlternateAppIcon.glacier.alternateIconName == "AppIcon-Glacier")
     }

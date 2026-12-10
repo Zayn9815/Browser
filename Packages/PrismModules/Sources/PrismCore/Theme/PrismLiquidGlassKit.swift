@@ -786,24 +786,14 @@ private struct PrismGlassPillModifier: ViewModifier {
                 )
         } else {
             let tintColor: Color = prominent
-                ? tokens.accent.opacity(tokens.isLight ? 0.84 : 0.78)
-                : tokens.glassTint.opacity(tokens.isLight ? 0.18 : 0.22)
+                ? tokens.accent.opacity(tokens.isLight ? 0.42 : 0.36)
+                : tokens.glassTint.opacity(tokens.isLight ? 0.14 : 0.20)
 
             content
                 .glassEffect(
                     interactive ? .regular.tint(tintColor).interactive() : .regular.tint(tintColor),
                     in: .capsule
                 )
-                .overlay {
-                    if let accentBorder {
-                        Capsule()
-                            .strokeBorder(
-                                accentBorder.opacity(tokens.isLight ? 0.65 : 0.75),
-                                lineWidth: 1.0
-                            )
-                            .allowsHitTesting(false)
-                    }
-                }
         }
     }
 }
@@ -812,6 +802,7 @@ private struct PrismGlassPillModifier: ViewModifier {
 /// Enforces a minimum 44x44pt tap target and avoids double-bordered or over-tinted glass.
 private struct PrismGlassCircleButtonModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(PrismThemeEngine.self) private var themeEngine
 
@@ -847,13 +838,13 @@ private struct PrismGlassCircleButtonModifier: ViewModifier {
                         .allowsHitTesting(false)
                 )
                 .contentShape(Circle())
-                .animation(.snappy(duration: 0.18), value: active)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: active)
         } else {
             let tintColor: Color = prominent
-                ? tokens.accent.opacity(tokens.isLight ? 0.84 : 0.78)
+                ? tokens.accent.opacity(tokens.isLight ? 0.42 : 0.36)
                 : (active
-                    ? tokens.activePill.opacity(tokens.isLight ? 0.42 : 0.38)
-                    : tokens.glassTint.opacity(tokens.isLight ? 0.18 : 0.22))
+                    ? tokens.activePill.opacity(tokens.isLight ? 0.36 : 0.32)
+                    : tokens.glassTint.opacity(tokens.isLight ? 0.14 : 0.20))
 
             content
                 .frame(width: resolvedSize, height: resolvedSize)
@@ -862,7 +853,7 @@ private struct PrismGlassCircleButtonModifier: ViewModifier {
                     in: .circle
                 )
                 .contentShape(Circle())
-                .animation(.snappy(duration: 0.18), value: active)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: active)
         }
     }
 }
@@ -913,7 +904,7 @@ private struct PrismThemedSheetChromeModifier: ViewModifier {
 
 public extension View {
     func prismGlassCard(
-        cornerRadius: CGFloat = 20,
+        cornerRadius: CGFloat = PrismChromeMetrics.cardCornerRadius,
         prominent: Bool = false,
         bottomGlow: Bool = false
     ) -> some View {
