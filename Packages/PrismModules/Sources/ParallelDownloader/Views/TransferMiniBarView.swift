@@ -3,11 +3,12 @@ import SwiftUI
 import VaultManager
 
 /// Compact floating Liquid Glass bar displaying live download speed + ETA and/or Now Playing background audio.
-/// Positioned neatly above the Omnibox (Bottom mode) or at the bottom safe area (Top mode).
+/// Positioned neatly above the Omnibox (Bottom mode) or above the bottom safe area (Top mode).
 public struct TransferMiniBarView: View {
     @Bindable private var downloadStore: ParallelDownloadStore
     @Bindable private var audioCenter: BackgroundAudioCenter
     @State private var themeEngine = PrismThemeEngine.shared
+    @Namespace private var transferNamespace
     private let onOpenDownloads: () -> Void
 
     public init(
@@ -34,111 +35,139 @@ public struct TransferMiniBarView: View {
         let hasAudio = audioCenter.hasActiveTrack
 
         if hasDownloads || hasAudio {
-            GlassEffectContainer(spacing: 10) {
-                HStack(spacing: 10) {
+            GlassEffectContainer(spacing: PrismChromeMetrics.spacingSM) {
+                HStack(spacing: PrismChromeMetrics.spacingSM) {
                     if hasDownloads {
-                        Button(action: onOpenDownloads) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "arrow.down.circle.fill")
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(tokens.accent)
-
-                                Text("\(downloadStore.activeCount)")
-                                    .font(.caption.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(tokens.primaryText)
-
-                                Text("•")
-                                    .font(.caption2)
-                                    .foregroundStyle(tokens.secondaryText)
-
-                                Text("\(ByteCountFormatter.string(fromByteCount: Int64(downloadStore.aggregateBytesPerSecond), countStyle: .file))/s")
-                                    .font(.caption.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(tokens.accent)
-
-                                if !downloadStore.compactAggregateETA.isEmpty {
-                                    Text("•")
-                                        .font(.caption2)
-                                        .foregroundStyle(tokens.secondaryText)
-                                    Text(downloadStore.compactAggregateETA)
-                                        .font(.caption2.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(tokens.secondaryText)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(.borderless)
-                        .prismGlassPill(interactive: true)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(downloadVoiceOverSummary)
-                        .accessibilityHint("Opens Downloads")
+                        downloadStatusPill(tokens: tokens)
                     }
 
                     if hasDownloads && hasAudio {
-                        Button {
-                            audioCenter.togglePlayPause()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "waveform")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(tokens.accent)
-                                Image(systemName: audioCenter.isPlaying ? "pause.fill" : "play.fill")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(tokens.primaryText)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(.borderless)
-                        .prismGlassPill(interactive: true)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(audioCenter.isPlaying ? "Pause" : "Play") \(audioCenter.currentTitle)")
+                        compactAudioTogglePill(tokens: tokens)
                     } else if hasAudio {
-                        HStack(spacing: 6) {
-                            Image(systemName: "waveform")
-                                .foregroundStyle(tokens.accent)
-
-                            Text(audioCenter.currentTitle)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(tokens.primaryText)
-                                .lineLimit(1)
-
-                            Spacer(minLength: 4)
-
-                            Button {
-                                audioCenter.togglePlayPause()
-                            } label: {
-                                Image(systemName: audioCenter.isPlaying ? "pause.fill" : "play.fill")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(tokens.primaryText)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("\(audioCenter.isPlaying ? "Pause" : "Play") \(audioCenter.currentTitle)")
-
-                            Button {
-                                audioCenter.stop()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(tokens.secondaryText)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Stop \(audioCenter.currentTitle)")
-                        }
-                        .padding(.leading, 14)
-                        .padding(.trailing, 4)
-                        .frame(minHeight: 44)
-                        .prismGlassPill()
+                        fullAudioMiniBar(tokens: tokens)
                     }
                 }
             }
         }
+    }
+
+    private func downloadStatusPill(tokens: PrismThemeTokens) -> some View {
+        Button(action: onOpenDownloads) {
+            HStack(spacing: PrismChromeMetrics.spacingSM) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(PrismChromeMetrics.pillIconFont)
+                    .foregroundStyle(tokens.accent)
+
+                Text("\(downloadStore.activeCount)")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(tokens.primaryText)
+
+                Text("•")
+                    .font(.caption2)
+                    .foregroundStyle(tokens.secondaryText)
+                    .accessibilityHidden(true)
+
+                Text("\(ByteCountFormatter.string(fromByteCount: Int64(downloadStore.aggregateBytesPerSecond), countStyle: .file))/s")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(tokens.accent)
+
+                if !downloadStore.compactAggregateETA.isEmpty {
+                    Text("•")
+                        .font(.caption2)
+                        .foregroundStyle(tokens.secondaryText)
+                        .accessibilityHidden(true)
+                    Text(downloadStore.compactAggregateETA)
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(tokens.secondaryText)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, PrismChromeMetrics.spacingLG)
+            .frame(minHeight: PrismChromeMetrics.minTapTarget)
+            .prismGlassPill(interactive: true)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.borderless)
+        .glassEffectID("transferDownloadPill", in: transferNamespace)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(downloadVoiceOverSummary)
+        .accessibilityHint("Opens Downloads")
+    }
+
+    private func compactAudioTogglePill(tokens: PrismThemeTokens) -> some View {
+        Button {
+            audioCenter.togglePlayPause()
+        } label: {
+            HStack(spacing: PrismChromeMetrics.spacingSM) {
+                Image(systemName: "waveform")
+                    .font(PrismChromeMetrics.compactIconFont)
+                    .foregroundStyle(tokens.accent)
+                Image(systemName: audioCenter.isPlaying ? "pause.fill" : "play.fill")
+                    .font(PrismChromeMetrics.compactIconFont)
+                    .foregroundStyle(tokens.primaryText)
+            }
+            .padding(.horizontal, PrismChromeMetrics.spacingMD)
+            .frame(
+                minWidth: PrismChromeMetrics.minTapTarget,
+                minHeight: PrismChromeMetrics.minTapTarget
+            )
+            .prismGlassPill(interactive: true)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.borderless)
+        .glassEffectID("transferAudioPill", in: transferNamespace)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(audioCenter.isPlaying ? "Pause" : "Play") \(audioCenter.currentTitle)")
+    }
+
+    private func fullAudioMiniBar(tokens: PrismThemeTokens) -> some View {
+        HStack(spacing: PrismChromeMetrics.spacingSM) {
+            Image(systemName: "waveform")
+                .font(PrismChromeMetrics.pillIconFont)
+                .foregroundStyle(tokens.accent)
+                .accessibilityHidden(true)
+
+            Text(audioCenter.currentTitle)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tokens.primaryText)
+                .lineLimit(1)
+
+            Spacer(minLength: PrismChromeMetrics.spacingXS)
+
+            Button {
+                audioCenter.togglePlayPause()
+            } label: {
+                Image(systemName: audioCenter.isPlaying ? "pause.fill" : "play.fill")
+                    .font(PrismChromeMetrics.compactIconFont)
+                    .foregroundStyle(tokens.primaryText)
+                    .frame(
+                        width: PrismChromeMetrics.minTapTarget,
+                        height: PrismChromeMetrics.minTapTarget
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("\(audioCenter.isPlaying ? "Pause" : "Play") \(audioCenter.currentTitle)")
+
+            Button {
+                audioCenter.stop()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(PrismChromeMetrics.compactIconFont)
+                    .foregroundStyle(tokens.secondaryText)
+                    .frame(
+                        width: PrismChromeMetrics.minTapTarget,
+                        height: PrismChromeMetrics.minTapTarget
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Stop \(audioCenter.currentTitle)")
+        }
+        .padding(.leading, PrismChromeMetrics.spacingLG)
+        .padding(.trailing, PrismChromeMetrics.spacingXS)
+        .frame(minHeight: PrismChromeMetrics.minTapTarget)
+        .prismGlassPill()
+        .glassEffectID("transferAudioPill", in: transferNamespace)
     }
 }

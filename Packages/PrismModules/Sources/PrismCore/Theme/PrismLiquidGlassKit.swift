@@ -669,8 +669,35 @@ private struct PrismCardBottomGlowOverlay: View {
     }
 }
 
-// MARK: - Liquid Glass Surface Modifiers
+// MARK: - iOS 27 Chrome Layout & Typography Tokens
 
+/// Single source of truth for iPhone chrome geometry, 4/8pt spacing grid,
+/// concentric corner radii, minimum 44x44pt tap targets, and uniform SF Symbol weights.
+public enum PrismChromeMetrics {
+    public static let spacingXS: CGFloat = 4
+    public static let spacingSM: CGFloat = 8
+    public static let spacingMD: CGFloat = 12
+    public static let spacingLG: CGFloat = 16
+    public static let spacingXL: CGFloat = 20
+    public static let spacingXXL: CGFloat = 24
+
+    public static let minTapTarget: CGFloat = 44
+    public static let omniboxHeight: CGFloat = 48
+
+    public static let cardCornerRadius: CGFloat = 24
+    public static let innerTileCornerRadius: CGFloat = 16
+    public static let compactCornerRadius: CGFloat = 12
+
+    public static var chromeIconFont: Font { .body.weight(.medium) }
+    public static var pillIconFont: Font { .subheadline.weight(.medium) }
+    public static var compactIconFont: Font { .caption.weight(.semibold) }
+}
+
+// MARK: - Content Layer Surface & Liquid Glass Control Layer Modifiers
+
+/// Solid/semantic themed surface for Content Layer cards inside sheets and scrollable lists.
+/// Intentionally avoids `.glassEffect()` so Liquid Glass stays strictly on the Control Layer
+/// (never glass-on-glass or glass-on-content).
 private struct PrismGlassCardModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -686,94 +713,53 @@ private struct PrismGlassCardModifier: ViewModifier {
         let useSolidFallback = reduceTransparency || highContrast || themeEngine.isLowPowerModeEnabled
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-        if useSolidFallback {
-            content
-                .background {
-                    ZStack {
-                        shape.fill(tokens.elevatedSurface)
-                        if bottomGlow {
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0.68),
-                                    .init(color: tokens.glowAccent.opacity(tokens.isLight ? 0.14 : 0.22), location: 1.0),
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .clipShape(shape)
-                        }
-                    }
-                }
-                .overlay(
-                    shape.strokeBorder(
-                        (prominent || bottomGlow)
-                            ? tokens.accent.opacity(highContrast ? 0.92 : 0.68)
-                            : tokens.glassStroke,
-                        lineWidth: highContrast ? 1.5 : ((prominent || bottomGlow) ? 1.15 : 0.9)
-                    )
-                )
-        } else {
-            let tintColor = tokens.glassTint.opacity(tokens.glassAlpha)
-            let rimGradient = LinearGradient(
-                stops: [
-                    .init(
-                        color: prominent
-                            ? tokens.glowAccent.opacity(tokens.isLight ? 0.60 : 0.80)
-                            : tokens.glassStroke,
-                        location: 0.0
-                    ),
-                    .init(
-                        color: tokens.cardRimGlow.opacity(prominent ? 0.90 : 0.68),
-                        location: 0.52
-                    ),
-                    .init(
-                        color: (bottomGlow || prominent)
-                            ? tokens.glowAccent.opacity(tokens.isLight ? 0.55 : 0.85)
-                            : tokens.cardRimGlow.opacity(0.85),
-                        location: 1.0
-                    ),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+        let surfaceFill: Color = useSolidFallback
+            ? tokens.elevatedSurface
+            : tokens.cardSurface
 
-            content
-                .glassEffect(.regular.tint(tintColor), in: shape)
-                .overlay {
-                    ZStack {
-                        // Subtle upper-edge glass sheen
+        let strokeColor: Color = {
+            if highContrast {
+                return (prominent || bottomGlow) ? tokens.accent.opacity(0.92) : tokens.glassStroke
+            }
+            if prominent || bottomGlow {
+                return tokens.cardRimGlow.opacity(tokens.isLight ? 0.60 : 0.72)
+            }
+            return tokens.hairline
+        }()
+
+        content
+            .background {
+                ZStack {
+                    shape.fill(surfaceFill)
+
+                    if bottomGlow && !useSolidFallback {
+                        PrismCardBottomGlowOverlay(tokens: tokens, cornerRadius: cornerRadius)
+                    } else if bottomGlow {
                         LinearGradient(
                             stops: [
-                                .init(color: tokens.sheen.opacity(tokens.sheenAlpha), location: 0.0),
-                                .init(color: .clear, location: 0.36),
+                                .init(color: .clear, location: 0.68),
+                                .init(color: tokens.glowAccent.opacity(tokens.isLight ? 0.14 : 0.22), location: 1.0),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                         .clipShape(shape)
-
-                        if bottomGlow {
-                            PrismCardBottomGlowOverlay(tokens: tokens, cornerRadius: cornerRadius)
-                        }
-
-                        shape.strokeBorder(
-                            rimGradient,
-                            lineWidth: (prominent || bottomGlow) ? 1.25 : 0.95
-                        )
                     }
-                    .allowsHitTesting(false)
                 }
-                .shadow(
-                    color: (prominent || bottomGlow)
-                        ? tokens.glowAccent.opacity(tokens.isLight ? 0.12 : 0.22)
-                        : tokens.canvasEdge.opacity(tokens.isLight ? 0.08 : 0.22),
-                    radius: bottomGlow ? 10 : (prominent ? 7 : 4),
-                    y: bottomGlow ? 3 : 2
+            }
+            .overlay(
+                shape.strokeBorder(
+                    strokeColor,
+                    lineWidth: highContrast ? 1.5 : ((prominent || bottomGlow) ? 1.0 : 0.75)
                 )
-        }
+                .allowsHitTesting(false)
+            )
     }
 }
 
+/// Native iOS 27 Liquid Glass capsule for floating Control Layer chrome (omnibox, pills, banners).
+/// Uses restrained tinting so native specular refraction and the iOS 27 ultraclear-to-tinted slider
+/// remain crisp without competing custom sheen overlays or heavy drop shadows.
 private struct PrismGlassPillModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -781,45 +767,27 @@ private struct PrismGlassPillModifier: ViewModifier {
 
     let prominent: Bool
     let interactive: Bool
+    let accentBorder: Color?
 
     func body(content: Content) -> some View {
         let tokens = themeEngine.tokens
         let highContrast = colorSchemeContrast == .increased
         let useSolidFallback = reduceTransparency || highContrast || themeEngine.isLowPowerModeEnabled
-        let pillTintAlpha = tokens.isLight
-            ? min(tokens.glassAlpha, 0.58)
-            : min(tokens.glassAlpha * 0.78, 0.54)
-        let tintColor = prominent
-            ? tokens.accent.opacity(tokens.isLight ? 0.88 : 0.84)
-            : tokens.glassTint.opacity(pillTintAlpha)
 
         if useSolidFallback {
+            let borderColor = accentBorder
+                ?? (prominent ? tokens.glowAccent.opacity(0.90) : tokens.glassStroke)
             content
                 .background(prominent ? tokens.accent : tokens.elevatedSurface, in: Capsule())
                 .overlay(
-                    Capsule().strokeBorder(
-                        prominent
-                            ? tokens.glowAccent.opacity(highContrast ? 0.95 : 0.80)
-                            : tokens.cardRimGlow.opacity(highContrast ? 0.85 : 0.65),
-                        lineWidth: highContrast ? 1.5 : (prominent ? 1.25 : 0.95)
-                    )
+                    Capsule()
+                        .strokeBorder(borderColor, lineWidth: highContrast ? 1.5 : 1.0)
+                        .allowsHitTesting(false)
                 )
         } else {
-            let borderGradient = LinearGradient(
-                stops: prominent
-                    ? [
-                        .init(color: Color.white.opacity(tokens.isLight ? 0.55 : 0.35), location: 0.0),
-                        .init(color: tokens.secondaryAccent.opacity(0.95), location: 0.45),
-                        .init(color: tokens.glowAccent.opacity(0.95), location: 1.0),
-                    ]
-                    : [
-                        .init(color: tokens.isLight ? Color.white.opacity(0.80) : tokens.sheen.opacity(0.36), location: 0.0),
-                        .init(color: tokens.glassStroke, location: 0.45),
-                        .init(color: tokens.cardRimGlow.opacity(0.75), location: 1.0),
-                    ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            let tintColor: Color = prominent
+                ? tokens.accent.opacity(tokens.isLight ? 0.84 : 0.78)
+                : tokens.glassTint.opacity(tokens.isLight ? 0.18 : 0.22)
 
             content
                 .glassEffect(
@@ -827,42 +795,21 @@ private struct PrismGlassPillModifier: ViewModifier {
                     in: .capsule
                 )
                 .overlay {
-                    ZStack {
+                    if let accentBorder {
                         Capsule()
-                            .fill(
-                                LinearGradient(
-                                    stops: [
-                                        .init(
-                                            color: tokens.sheen.opacity(
-                                                prominent ? 0.18 : (tokens.isLight ? 0.30 : 0.12)
-                                            ),
-                                            location: 0.0
-                                        ),
-                                        .init(color: .clear, location: 0.46),
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
+                            .strokeBorder(
+                                accentBorder.opacity(tokens.isLight ? 0.65 : 0.75),
+                                lineWidth: 1.0
                             )
-
-                        Capsule().strokeBorder(
-                            borderGradient,
-                            lineWidth: prominent ? 1.3 : 1.0
-                        )
+                            .allowsHitTesting(false)
                     }
-                    .allowsHitTesting(false)
                 }
-                .shadow(
-                    color: prominent
-                        ? tokens.glowAccent.opacity(tokens.isLight ? 0.22 : 0.38)
-                        : Color.black.opacity(tokens.isLight ? 0.08 : 0.20),
-                    radius: prominent ? 8 : 4,
-                    y: prominent ? 2 : 1
-                )
         }
     }
 }
 
+/// Native iOS 27 Liquid Glass circular button for floating Control Layer docks and toolbars.
+/// Enforces a minimum 44x44pt tap target and avoids double-bordered or over-tinted glass.
 private struct PrismGlassCircleButtonModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -877,109 +824,42 @@ private struct PrismGlassCircleButtonModifier: ViewModifier {
         let tokens = themeEngine.tokens
         let highContrast = colorSchemeContrast == .increased
         let useSolidFallback = reduceTransparency || highContrast || themeEngine.isLowPowerModeEnabled
+        let resolvedSize = max(size, PrismChromeMetrics.minTapTarget)
         let isAccented = prominent || active
-
-        // Lighter, refined translucent tint so iOS 26 Liquid Glass refraction shines through
-        // instead of flattening into a matte dark gray disc over light webpages.
-        let defaultTintAlpha: Double = tokens.isLight
-            ? 0.54
-            : min(tokens.glassAlpha * 0.66, 0.46)
-        let tintColor: Color = prominent
-            ? tokens.accent.opacity(tokens.isLight ? 0.86 : 0.80)
-            : (active
-                ? tokens.activePill.opacity(tokens.isLight ? 0.64 : 0.58)
-                : tokens.glassTint.opacity(defaultTintAlpha))
 
         if useSolidFallback {
             content
-                .frame(width: size, height: size)
-                .background {
-                    Circle()
-                        .fill(prominent ? tokens.accent : tokens.elevatedSurface)
-                        .overlay {
-                            Circle()
-                                .fill(
-                                    LinearGradient(
-                                        stops: [
-                                            .init(color: tokens.sheen.opacity(tokens.isLight ? 0.32 : 0.12), location: 0.0),
-                                            .init(color: .clear, location: 0.52),
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                        }
-                }
+                .frame(width: resolvedSize, height: resolvedSize)
+                .background(
+                    prominent
+                        ? tokens.accent
+                        : (active ? tokens.activePill : tokens.elevatedSurface),
+                    in: Circle()
+                )
                 .overlay(
-                    Circle().strokeBorder(
-                        isAccented
-                            ? tokens.glowAccent.opacity(highContrast ? 0.95 : 0.85)
-                            : tokens.cardRimGlow.opacity(highContrast ? 0.85 : 0.65),
-                        lineWidth: highContrast ? 1.5 : (isAccented ? 1.35 : 1.0)
-                    )
+                    Circle()
+                        .strokeBorder(
+                            isAccented
+                                ? tokens.glowAccent.opacity(highContrast ? 0.95 : 0.80)
+                                : tokens.glassStroke,
+                            lineWidth: highContrast ? 1.5 : 1.0
+                        )
+                        .allowsHitTesting(false)
                 )
                 .contentShape(Circle())
                 .animation(.snappy(duration: 0.18), value: active)
         } else {
-            let rimGradient = LinearGradient(
-                stops: isAccented
-                    ? [
-                        .init(color: Color.white.opacity(tokens.isLight ? 0.65 : 0.45), location: 0.0),
-                        .init(color: tokens.secondaryAccent.opacity(0.95), location: 0.38),
-                        .init(color: tokens.glowAccent, location: 1.0),
-                    ]
-                    : [
-                        .init(color: tokens.isLight ? Color.white.opacity(0.88) : tokens.sheen.opacity(0.45), location: 0.0),
-                        .init(color: tokens.glassStroke, location: 0.44),
-                        .init(color: tokens.cardRimGlow.opacity(tokens.isLight ? 0.52 : 0.72), location: 1.0),
-                    ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            let tintColor: Color = prominent
+                ? tokens.accent.opacity(tokens.isLight ? 0.84 : 0.78)
+                : (active
+                    ? tokens.activePill.opacity(tokens.isLight ? 0.42 : 0.38)
+                    : tokens.glassTint.opacity(tokens.isLight ? 0.18 : 0.22))
 
             content
-                .frame(width: size, height: size)
+                .frame(width: resolvedSize, height: resolvedSize)
                 .glassEffect(
                     interactive ? .regular.tint(tintColor).interactive() : .regular.tint(tintColor),
                     in: .circle
-                )
-                .overlay {
-                    ZStack {
-                        // Luminous top-left specular crescent & subtle bottom-right theme reflection
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    stops: [
-                                        .init(
-                                            color: tokens.sheen.opacity(
-                                                isAccented ? 0.24 : (tokens.isLight ? 0.38 : 0.18)
-                                            ),
-                                            location: 0.0
-                                        ),
-                                        .init(color: .clear, location: 0.48),
-                                        .init(
-                                            color: tokens.cardRimGlow.opacity(isAccented ? 0.22 : 0.12),
-                                            location: 1.0
-                                        ),
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-
-                        Circle().strokeBorder(
-                            rimGradient,
-                            lineWidth: isAccented ? 1.4 : 1.05
-                        )
-                    }
-                    .allowsHitTesting(false)
-                }
-                .shadow(
-                    color: isAccented
-                        ? tokens.glowAccent.opacity(tokens.isLight ? 0.22 : 0.38)
-                        : Color.black.opacity(tokens.isLight ? 0.10 : 0.22),
-                    radius: isAccented ? 8 : 5,
-                    y: 2
                 )
                 .contentShape(Circle())
                 .animation(.snappy(duration: 0.18), value: active)
@@ -1046,12 +926,22 @@ public extension View {
         )
     }
 
-    func prismGlassPill(prominent: Bool = false, interactive: Bool = false) -> some View {
-        modifier(PrismGlassPillModifier(prominent: prominent, interactive: interactive))
+    func prismGlassPill(
+        prominent: Bool = false,
+        interactive: Bool = false,
+        accentBorder: Color? = nil
+    ) -> some View {
+        modifier(
+            PrismGlassPillModifier(
+                prominent: prominent,
+                interactive: interactive,
+                accentBorder: accentBorder
+            )
+        )
     }
 
     func prismGlassCircleButton(
-        size: CGFloat = 46,
+        size: CGFloat = 44,
         prominent: Bool = false,
         active: Bool = false,
         interactive: Bool = true

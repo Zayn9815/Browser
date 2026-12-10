@@ -1,6 +1,7 @@
 import PrismCore
 import SwiftUI
 
+/// Legacy palette bridge reconciled directly onto `PrismThemeEngine.shared.tokens`.
 @MainActor
 public enum PrismBrandPalette {
     public static var obsidianBackground: Color { PrismThemeEngine.shared.tokens.canvasBackground }
@@ -25,5 +26,15 @@ public extension View {
                 }
             }
         }
+    }
+
+    /// Enforces iPhone minimum 44x44pt hit area on compact chrome controls without altering visual alignment.
+    func prismChromeTapTarget(
+        minWidth: CGFloat = PrismChromeMetrics.minTapTarget,
+        minHeight: CGFloat = PrismChromeMetrics.minTapTarget
+    ) -> some View {
+        self
+            .frame(minWidth: minWidth, minHeight: minHeight)
+            .contentShape(Rectangle())
     }
 }

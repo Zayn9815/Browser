@@ -3,6 +3,7 @@ import SwiftUI
 
 public struct FloatingMediaPillView: View {
     @State private var themeEngine = PrismThemeEngine.shared
+    @Namespace private var mediaPillNamespace
     private let item: InterceptedMediaItem
     private let onPlay: () -> Void
     private let onDownload: () -> Void
@@ -29,31 +30,32 @@ public struct FloatingMediaPillView: View {
         let tokens = themeEngine.tokens
         if !item.isDRMProtected {
             // Strictly no SwiftUI Menu inside GlassEffectContainer
-            GlassEffectContainer(spacing: 10) {
-                HStack(spacing: 10) {
+            GlassEffectContainer(spacing: PrismChromeMetrics.spacingSM) {
+                HStack(spacing: PrismChromeMetrics.spacingSM) {
                     Button {
                         hapticCounter += 1
                         onPlay()
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: PrismChromeMetrics.spacingSM) {
                             Image(systemName: "play.fill")
-                                .font(.caption.weight(.bold))
+                                .font(PrismChromeMetrics.compactIconFont)
                                 .foregroundStyle(tokens.accent)
                             Text("Play")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(tokens.primaryText)
                             if let height = item.videoHeight, height > 0 {
                                 Text("\(height)p")
-                                    .font(.caption2.weight(.bold))
+                                    .font(.caption2.weight(.bold).monospacedDigit())
                                     .foregroundStyle(tokens.secondaryText)
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
+                        .padding(.horizontal, PrismChromeMetrics.spacingLG)
+                        .frame(minHeight: PrismChromeMetrics.minTapTarget)
                         .prismGlassPill(interactive: true)
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.borderless)
+                    .glassEffectID("mediaPlayPill", in: mediaPillNamespace)
                     .accessibilityLabel(
                         item.videoHeight.map { $0 > 0 ? "Play \($0)p video in PrismPlayer" : "Play video in PrismPlayer" }
                             ?? "Play video in PrismPlayer"
@@ -63,19 +65,20 @@ public struct FloatingMediaPillView: View {
                         hapticCounter += 1
                         onDownload()
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: PrismChromeMetrics.spacingSM) {
                             Image(systemName: "arrow.down.circle.fill")
-                                .font(.subheadline.weight(.bold))
+                                .font(PrismChromeMetrics.pillIconFont)
                             Text(downloadButtonTitle)
                                 .font(.subheadline.weight(.semibold))
                         }
                         .foregroundStyle(tokens.accentText)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
+                        .padding(.horizontal, PrismChromeMetrics.spacingLG)
+                        .frame(minHeight: PrismChromeMetrics.minTapTarget)
                         .prismGlassPill(prominent: true, interactive: true)
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.borderless)
+                    .glassEffectID("mediaDownloadPill", in: mediaPillNamespace)
                     .accessibilityLabel("\(downloadButtonTitle) \(item.title)")
 
                     if let onDismiss {
@@ -84,13 +87,12 @@ public struct FloatingMediaPillView: View {
                             onDismiss()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.caption.weight(.bold))
+                                .font(PrismChromeMetrics.compactIconFont)
                                 .foregroundStyle(tokens.secondaryText)
-                                .frame(width: 44, height: 44)
-                                .prismGlassPill(interactive: true)
-                                .contentShape(Circle())
+                                .prismGlassCircleButton(size: PrismChromeMetrics.minTapTarget)
                         }
                         .buttonStyle(.borderless)
+                        .glassEffectID("mediaDismissButton", in: mediaPillNamespace)
                         .accessibilityLabel("Dismiss detected media")
                     }
                 }
