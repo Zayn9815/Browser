@@ -19,20 +19,16 @@ public struct ShieldAndSiteMenuSheet: View {
 
     public var body: some View {
         let tokens = themeEngine.tokens
-        ZStack {
-            PrismThemeBackdropView()
-
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    headerRow(tokens: tokens)
-                    connectionAndShieldSection(tokens: tokens)
-                    siteAppearanceSection(tokens: tokens)
-                    extensionsOnSiteSection(tokens: tokens)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 28)
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: PrismChromeMetrics.spacingXL) {
+                headerRow(tokens: tokens)
+                connectionAndShieldSection(tokens: tokens)
+                siteAppearanceSection(tokens: tokens)
+                extensionsOnSiteSection(tokens: tokens)
             }
+            .padding(.horizontal, PrismChromeMetrics.spacingLG)
+            .padding(.top, PrismChromeMetrics.spacingLG)
+            .padding(.bottom, PrismChromeMetrics.spacingXXL)
         }
         .prismThemedSheetChrome()
         .presentationDetents([.large, .medium])
@@ -55,18 +51,13 @@ public struct ShieldAndSiteMenuSheet: View {
                     Text("Done")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(tokens.primaryText)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 7)
-                        .background(Capsule().fill(tokens.cardSurface))
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(tokens.glowAccent.opacity(0.88), lineWidth: 1.3)
+                        .padding(.horizontal, PrismChromeMetrics.spacingLG)
+                        .frame(
+                            minWidth: PrismChromeMetrics.minTapTarget,
+                            minHeight: PrismChromeMetrics.minTapTarget
                         )
-                        .shadow(
-                            color: tokens.glowAccent.opacity(tokens.isLight ? 0.22 : 0.44),
-                            radius: 9,
-                            y: 2
-                        )
+                        .prismGlassPill(interactive: true)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -77,7 +68,7 @@ public struct ShieldAndSiteMenuSheet: View {
     // MARK: - Connection & Privacy Shield
 
     private func connectionAndShieldSection(tokens: PrismThemeTokens) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: PrismChromeMetrics.spacingSM) {
             sectionHeader(title: "Connection & Privacy Shield", tokens: tokens)
 
             VStack(spacing: 0) {
@@ -141,11 +132,7 @@ public struct ShieldAndSiteMenuSheet: View {
             }
             .padding(.vertical, 4)
             .prismGlassCard(cornerRadius: 24, bottomGlow: true)
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(tokens.cardRimGlow, lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
+
         }
     }
 
@@ -218,7 +205,7 @@ public struct ShieldAndSiteMenuSheet: View {
     // MARK: - Site Appearance
 
     private func siteAppearanceSection(tokens: PrismThemeTokens) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: PrismChromeMetrics.spacingSM) {
             sectionHeader(title: "Site Appearance", tokens: tokens)
 
             VStack(spacing: 0) {
@@ -313,11 +300,7 @@ public struct ShieldAndSiteMenuSheet: View {
             }
             .padding(.vertical, 4)
             .prismGlassCard(cornerRadius: 24)
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(tokens.cardRimGlow, lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
+
         }
     }
 
@@ -329,18 +312,24 @@ public struct ShieldAndSiteMenuSheet: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.caption.weight(.bold))
+                .font(PrismChromeMetrics.compactIconFont)
                 .foregroundStyle(tokens.primaryText)
-                .frame(width: 30, height: 28)
-                .background(tokens.elevatedSurface.opacity(0.85), in: Capsule())
+                .frame(width: 36, height: 32)
+                .background(tokens.elevatedSurface.opacity(0.90), in: Capsule())
                 .overlay(
                     Capsule()
-                        .strokeBorder(tokens.glassStroke, lineWidth: 0.9)
+                        .strokeBorder(tokens.hairline, lineWidth: 0.75)
                 )
+                .frame(
+                    minWidth: PrismChromeMetrics.minTapTarget,
+                    minHeight: PrismChromeMetrics.minTapTarget
+                )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.4 : 1.0)
+        .accessibilityLabel(systemImage == "minus" ? "Zoom Out" : "Zoom In")
     }
 
     // MARK: - Extensions on This Site
@@ -402,7 +391,7 @@ public struct ShieldAndSiteMenuSheet: View {
     private func extensionsOnSiteSection(tokens: PrismThemeTokens) -> some View {
         let extensions = store.extensionCoordinator.extensions
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: PrismChromeMetrics.spacingSM) {
             sectionHeader(title: "Extensions on This Site", tokens: tokens)
 
             VStack(spacing: 0) {
@@ -471,11 +460,7 @@ public struct ShieldAndSiteMenuSheet: View {
             }
             .padding(.vertical, 4)
             .prismGlassCard(cornerRadius: 24)
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(tokens.cardRimGlow, lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
+
         }
     }
 

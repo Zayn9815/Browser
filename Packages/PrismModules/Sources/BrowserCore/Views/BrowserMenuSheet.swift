@@ -14,10 +14,10 @@ public struct BrowserMenuSheet: View {
     private let onOpenSettings: () -> Void
 
     private let navGridColumns = [
-        GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: PrismChromeMetrics.spacingMD),
+        GridItem(.flexible(), spacing: PrismChromeMetrics.spacingMD),
+        GridItem(.flexible(), spacing: PrismChromeMetrics.spacingMD),
+        GridItem(.flexible(), spacing: PrismChromeMetrics.spacingMD),
     ]
 
     public init(
@@ -45,15 +45,15 @@ public struct BrowserMenuSheet: View {
     public var body: some View {
         let tokens = themeEngine.tokens
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: PrismChromeMetrics.spacingXL) {
                 headerRow(tokens: tokens)
                 quickGridCard(tokens: tokens)
                 pageToolsSection(tokens: tokens)
                 moreOptionsSection(tokens: tokens)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 28)
+            .padding(.horizontal, PrismChromeMetrics.spacingLG)
+            .padding(.top, PrismChromeMetrics.spacingLG)
+            .padding(.bottom, PrismChromeMetrics.spacingXXL)
         }
         .prismThemedSheetChrome()
         .presentationDetents([.large, .medium])
@@ -76,19 +76,13 @@ public struct BrowserMenuSheet: View {
                     Text("Done")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(tokens.primaryText)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 8)
-                        .background(
-                            Capsule()
-                                .fill(tokens.cardSurface)
+                        .padding(.horizontal, PrismChromeMetrics.spacingLG)
+                        .frame(
+                            minWidth: PrismChromeMetrics.minTapTarget,
+                            minHeight: PrismChromeMetrics.minTapTarget
                         )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    tokens.glowAccent.opacity(tokens.isLight ? 0.65 : 0.85),
-                                    lineWidth: 1.2
-                                )
-                        )
+                        .prismGlassPill(interactive: true)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -100,7 +94,7 @@ public struct BrowserMenuSheet: View {
 
     private func quickGridCard(tokens: PrismThemeTokens) -> some View {
         let cardShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-        return LazyVGrid(columns: navGridColumns, spacing: 14) {
+        return LazyVGrid(columns: navGridColumns, spacing: PrismChromeMetrics.spacingMD) {
             navTile(
                 title: "Downloads",
                 icon: "arrow.down.circle.fill",
@@ -172,8 +166,7 @@ public struct BrowserMenuSheet: View {
                 store.isTabGridPresented = true
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 16)
+        .padding(PrismChromeMetrics.spacingLG)
         .background(cardShape.fill(tokens.cardSurface))
         .overlay(
             cardShape
@@ -197,7 +190,7 @@ public struct BrowserMenuSheet: View {
         let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
 
         return Button(action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: PrismChromeMetrics.spacingSM) {
                 ZStack {
                     tileShape
                         .fill(tokens.elevatedSurface.opacity(tokens.isLight ? 0.90 : 0.82))
@@ -247,7 +240,7 @@ public struct BrowserMenuSheet: View {
 
     private func pageToolsSection(tokens: PrismThemeTokens) -> some View {
         let cardShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: PrismChromeMetrics.spacingSM) {
             sectionHeader(title: "Page Tools", tokens: tokens)
 
             VStack(spacing: 0) {
@@ -382,7 +375,7 @@ public struct BrowserMenuSheet: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .frame(maxWidth: .infinity, minHeight: 52)
+                .frame(maxWidth: .infinity, minHeight: PrismChromeMetrics.omniboxHeight)
                 .background(
                     Capsule()
                         .fill(tokens.cardSurface)
